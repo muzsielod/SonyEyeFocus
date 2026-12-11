@@ -1344,7 +1344,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         public void run() {
             if (!resumed || isFinishing()) return;
             boolean pressed = isScalarKeyPressed(ScalarInput.ISV_KEY_PLAY)
-                    || isScalarKeyPressed(ScalarInput.ISV_KEY_IR_PLAY);
+                    || isScalarKeyPressed(ScalarInput.ISV_KEY_IR_PLAY)
+                    || isScalarKeyPressed(ScalarInput.ISV_KEY_PREVIEW);
             if (pressed && !polledPlayPressed && !reviewOpening && !cameraMenuOpen) {
                 lastEventKeyCode = ScalarInput.ISV_KEY_PLAY;
                 lastEventScanCode = 0;
@@ -1370,6 +1371,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private boolean isPlaybackEvent(KeyEvent event) {
         return isKey(event, ScalarInput.ISV_KEY_PLAY, KeyEvent.KEYCODE_MEDIA_PLAY)
                 || isKey(event, ScalarInput.ISV_KEY_IR_PLAY, -1)
+                || isKey(event, ScalarInput.ISV_KEY_PREVIEW, -1)
                 || event.getKeyCode() == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE;
     }
 
