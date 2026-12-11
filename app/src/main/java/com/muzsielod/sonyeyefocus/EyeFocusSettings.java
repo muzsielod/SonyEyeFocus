@@ -48,8 +48,8 @@ final class EyeFocusSettings {
 
     /** 0 means hold the last magnified position until the shutter is pressed. */
     static int eyeLossHoldSeconds(Context context) {
-        int value = prefs(context).getInt(EYE_LOSS_HOLD, 3);
-        return value == 0 || value == 3 || value == 4 || value == 5 ? value : 3;
+        int value = prefs(context).getInt(EYE_LOSS_HOLD, 4);
+        return value == 0 || value == 3 || value == 4 || value == 5 ? value : 4;
     }
 
     static void setAutoMagnification(Context context, boolean value) {
@@ -69,7 +69,7 @@ final class EyeFocusSettings {
     }
 
     static void setEyeLossHoldSeconds(Context context, int value) {
-        if (value != 0 && value != 3 && value != 4 && value != 5) value = 3;
+        if (value != 0 && value != 3 && value != 4 && value != 5) value = 4;
         prefs(context).edit().putInt(EYE_LOSS_HOLD, value).commit();
     }
 

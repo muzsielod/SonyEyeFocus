@@ -7,6 +7,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
@@ -98,7 +99,7 @@ public final class MainActivity extends Activity {
         footer = new TextView(this);
         footer.setTextColor(Color.LTGRAY);
         footer.setTextSize(13);
-        footer.setText("UP/DOWN select   LEFT/RIGHT change   ENTER open   DELETE exit\nLONG-PRESS DELETE: diagnostics");
+        footer.setText("UP/DOWN or SCROLL WHEEL: select   LEFT/RIGHT: change   ENTER: open\nDELETE: exit   LONG-PRESS DELETE: diagnostics");
         root.addView(footer, new LinearLayout.LayoutParams(-1, 45));
         setContentView(root);
     }
@@ -211,6 +212,26 @@ public final class MainActivity extends Activity {
                 || isKey(event, ScalarInput.ISV_KEY_SK2, -1);
     }
 
+    private boolean isPlay(KeyEvent event) {
+        return isKey(event, ScalarInput.ISV_KEY_PLAY, KeyEvent.KEYCODE_MEDIA_PLAY)
+                || isKey(event, ScalarInput.ISV_KEY_IR_PLAY, -1)
+                || event.getKeyCode() == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE;
+    }
+
+    private boolean isDialClockwise(KeyEvent event) {
+        return isKey(event, ScalarInput.ISV_DIAL_1_CLOCKWISE, -1)
+                || isKey(event, ScalarInput.ISV_DIAL_2_CLOCKWISE, -1)
+                || isKey(event, ScalarInput.ISV_DIAL_3_CLOCKWISE, -1)
+                || isKey(event, ScalarInput.ISV_DIAL_KURU_CLOCKWISE, -1);
+    }
+
+    private boolean isDialCounterClockwise(KeyEvent event) {
+        return isKey(event, ScalarInput.ISV_DIAL_1_COUNTERCW, -1)
+                || isKey(event, ScalarInput.ISV_DIAL_2_COUNTERCW, -1)
+                || isKey(event, ScalarInput.ISV_DIAL_3_COUNTERCW, -1)
+                || isKey(event, ScalarInput.ISV_DIAL_KURU_COUNTERCW, -1);
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
@@ -234,8 +255,9 @@ public final class MainActivity extends Activity {
                     || isKey(event, ScalarInput.ISV_KEY_LEFT, KeyEvent.KEYCODE_DPAD_LEFT)
                     || isKey(event, ScalarInput.ISV_KEY_RIGHT, KeyEvent.KEYCODE_DPAD_RIGHT)
                     || isKey(event, ScalarInput.ISV_KEY_ENTER, KeyEvent.KEYCODE_ENTER)
-                    || isKey(event, ScalarInput.ISV_KEY_PLAY, KeyEvent.KEYCODE_MEDIA_PLAY)
-                    || event.getKeyCode() == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                    || isPlay(event)
+                    || isDialClockwise(event)
+                    || isDialCounterClockwise(event)
                     || event.getKeyCode() == KeyEvent.KEYCODE_DPAD_CENTER) {
                 return onKeyDown(event.getKeyCode(), event);
             }
@@ -246,9 +268,42 @@ public final class MainActivity extends Activity {
     }
 
     @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if (event.getAction() == MotionEvent.ACTION_SCROLL) {
+            float vertical = event.getAxisValue(MotionEvent.AXIS_VSCROLL);
+            float horizontal = event.getAxisValue(MotionEvent.AXIS_HSCROLL);
+            if (vertical > 0.0f || horizontal < 0.0f) {
+                selected = (selected + rows.length - 1) % rows.length;
+                renderMenu();
+                return true;
+            }
+            if (vertical < 0.0f || horizontal > 0.0f) {
+                selected = (selected + 1) % rows.length;
+                renderMenu();
+                return true;
+            }
+        }
+        return super.dispatchGenericMotionEvent(event);
+    }
+
+    @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
-        if (isKey(event, ScalarInput.ISV_KEY_PLAY, -1)) {
+        if (isPlay(event)) {
             if (event.getRepeatCount() == 0) openPhotoReview();
+            return true;
+        }
+        if (isDialClockwise(event)) {
+            if (event.getRepeatCount() == 0) {
+                selected = (selected + 1) % rows.length;
+                renderMenu();
+            }
+            return true;
+        }
+        if (isDialCounterClockwise(event)) {
+            if (event.getRepeatCount() == 0) {
+                selected = (selected + rows.length - 1) % rows.length;
+                renderMenu();
+            }
             return true;
         }
         if (isDelete(event)) {

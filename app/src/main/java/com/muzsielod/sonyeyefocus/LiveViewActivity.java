@@ -28,6 +28,7 @@ import com.sony.scalar.hardware.CameraSequence;
 import com.sony.scalar.hardware.DeviceBuffer;
 import com.sony.scalar.hardware.DeviceMemory;
 import com.sony.scalar.meta.FaceInfo;
+import com.sony.scalar.sysutil.KeyStatus;
 import com.sony.scalar.sysutil.ScalarInput;
 
 import java.nio.ByteBuffer;
@@ -158,7 +159,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private final SharpnessMeter rightSharpness = new SharpnessMeter();
     private long lastSharpnessSampleAt;
     private long lastSharpnessUiAt;
-    private int eyeLossHoldSeconds = 3;
+    private int eyeLossHoldSeconds = 4;
     private String lastStatusMessage = "Opening Sony camera...";
 
     private long lastEyeSeenAt;
@@ -352,6 +353,10 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         if (statusView != null) statusView.setVisibility(View.VISIBLE);
         handler.removeCallbacks(lossMonitor);
         handler.postDelayed(lossMonitor, 300L);
+        handler.removeCallbacks(playbackKeyMonitor);
+        polledPlayPressed = false;
+        reviewOpening = false;
+        handler.postDelayed(playbackKeyMonitor, 80L);
         if (surfaceHolder != null && surfaceHolder.getSurface() != null
                 && surfaceHolder.getSurface().isValid()) {
             openCameraIfNeeded();
@@ -362,6 +367,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     protected void onPause() {
         resumed = false;
         handler.removeCallbacks(lossMonitor);
+        handler.removeCallbacks(playbackKeyMonitor);
+        polledPlayPressed = false;
         releaseCamera();
         super.onPause();
     }
@@ -1330,8 +1337,45 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     private int lastEventKeyCode;
     private int lastEventScanCode;
+    private boolean reviewOpening;
+    private boolean polledPlayPressed;
+
+    private final Runnable playbackKeyMonitor = new Runnable() {
+        public void run() {
+            if (!resumed || isFinishing()) return;
+            boolean pressed = isScalarKeyPressed(ScalarInput.ISV_KEY_PLAY)
+                    || isScalarKeyPressed(ScalarInput.ISV_KEY_IR_PLAY);
+            if (pressed && !polledPlayPressed && !reviewOpening && !cameraMenuOpen) {
+                lastEventKeyCode = ScalarInput.ISV_KEY_PLAY;
+                lastEventScanCode = 0;
+                AppLog.write(LiveViewActivity.this,
+                        "PLAY detected through ScalarInput key-status polling");
+                openPhotoReview();
+            }
+            polledPlayPressed = pressed;
+            handler.postDelayed(this, 80L);
+        }
+    };
+
+    private boolean isScalarKeyPressed(int scalarKey) {
+        try {
+            KeyStatus status = ScalarInput.getKeyStatus(scalarKey);
+            return status != null && status.valid == ScalarInput.VALID
+                    && status.status == ScalarInput.STATUS_ON;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private boolean isPlaybackEvent(KeyEvent event) {
+        return isKey(event, ScalarInput.ISV_KEY_PLAY, KeyEvent.KEYCODE_MEDIA_PLAY)
+                || isKey(event, ScalarInput.ISV_KEY_IR_PLAY, -1)
+                || event.getKeyCode() == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE;
+    }
 
     private void openPhotoReview() {
+        if (reviewOpening) return;
+        reviewOpening = true;
         AppLog.write(this, "Opening EyeFocus photo review; keyCode="
                 + lastEventKeyCode + " scanCode=" + lastEventScanCode);
         Intent reviewIntent = new Intent(this, ImageReviewActivity.class);
@@ -1340,7 +1384,12 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             reviewIntent.putExtra("eye_anchor_x", (lastCaptureEye.x + 1000) / 2000.0f);
             reviewIntent.putExtra("eye_anchor_y", (lastCaptureEye.y + 1000) / 2000.0f);
         }
-        startActivity(reviewIntent);
+        try {
+            startActivity(reviewIntent);
+        } catch (Throwable error) {
+            reviewOpening = false;
+            AppLog.write(this, "Could not open EyeFocus photo review: " + error);
+        }
     }
 
     @Override
@@ -1348,8 +1397,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
             lastEventKeyCode = event.getKeyCode();
             lastEventScanCode = event.getScanCode();
-            if (isKey(event, ScalarInput.ISV_KEY_PLAY, KeyEvent.KEYCODE_MEDIA_PLAY)
-                    || event.getKeyCode() == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
+            if (isPlaybackEvent(event)) {
                 if (event.getRepeatCount() == 0) openPhotoReview();
                 return true;
             }
