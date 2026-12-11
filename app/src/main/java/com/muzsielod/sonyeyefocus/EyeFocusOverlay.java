@@ -22,6 +22,9 @@ final class EyeFocusOverlay extends View {
     private Point selectedEye;
     private boolean magnified;
     private boolean manual;
+    private int zoomCenterX;
+    private int zoomCenterY;
+    private int zoomFactor = 100;
     private boolean leftAvailable;
     private boolean leftGood;
     private float leftScore;
@@ -39,7 +42,7 @@ final class EyeFocusOverlay extends View {
     }
 
     void setTargets(Point left, Point right, Point selected, boolean isMagnified,
-                    boolean isManual,
+                    boolean isManual, int zoomCenterX, int zoomCenterY, int zoomFactor,
                     boolean hasLeftScore, boolean leftIsSharp, float leftValue,
                     boolean hasRightScore, boolean rightIsSharp, float rightValue,
                     boolean hasSelectedScore, boolean selectedIsSharp, float selectedValue) {
@@ -48,6 +51,9 @@ final class EyeFocusOverlay extends View {
         selectedEye = copy(selected);
         magnified = isMagnified;
         manual = isManual;
+        this.zoomCenterX = zoomCenterX;
+        this.zoomCenterY = zoomCenterY;
+        this.zoomFactor = Math.max(100, zoomFactor);
         leftAvailable = hasLeftScore;
         leftGood = leftIsSharp;
         leftScore = leftValue;
@@ -81,28 +87,48 @@ final class EyeFocusOverlay extends View {
         super.onDraw(canvas);
         if (selectedEye == null) return;
 
+        float markerSize = 21.0f * density;
         if (magnified) {
-            drawEye(canvas, getWidth() * 0.5f, getHeight() * 0.5f,
-                    40.0f * density, true, "EYE",
-                    selectedAvailable, selectedGood, selectedScore);
+            if (leftEye != null && !samePoint(leftEye, selectedEye)) {
+                drawZoomedEye(canvas, leftEye, markerSize, false, "L",
+                        leftAvailable, leftGood, leftScore);
+            }
+            if (rightEye != null && !samePoint(rightEye, selectedEye)) {
+                drawZoomedEye(canvas, rightEye, markerSize, false, "R",
+                        rightAvailable, rightGood, rightScore);
+            }
+            boolean selectedIsLeft = samePoint(selectedEye, leftEye);
+            drawZoomedEye(canvas, selectedEye, markerSize, true,
+                    selectedIsLeft ? "L" : "R", selectedAvailable, selectedGood, selectedScore);
             return;
         }
 
         if (leftEye != null && !samePoint(leftEye, selectedEye)) {
             drawEye(canvas, mapX(leftEye.x), mapY(leftEye.y),
-                    21.0f * density, false, "L",
-                    leftAvailable, leftGood, leftScore);
+                    markerSize, false, "L", leftAvailable, leftGood, leftScore);
         }
         if (rightEye != null && !samePoint(rightEye, selectedEye)) {
             drawEye(canvas, mapX(rightEye.x), mapY(rightEye.y),
-                    21.0f * density, false, "R",
-                    rightAvailable, rightGood, rightScore);
+                    markerSize, false, "R", rightAvailable, rightGood, rightScore);
         }
 
         boolean selectedIsLeft = samePoint(selectedEye, leftEye);
         drawEye(canvas, mapX(selectedEye.x), mapY(selectedEye.y),
-                31.0f * density, true, selectedIsLeft ? "L" : "R",
+                markerSize, true, selectedIsLeft ? "L" : "R",
                 selectedAvailable, selectedGood, selectedScore);
+    }
+
+    private void drawZoomedEye(Canvas canvas, Point eye, float size, boolean selected,
+                               String label, boolean hasScore, boolean isSharp, float score) {
+        float scale = zoomFactor / 100.0f;
+        float x = getWidth() * 0.5f
+                + (eye.x - zoomCenterX) * (getWidth() * scale / 2000.0f);
+        float y = getHeight() * 0.5f
+                + (eye.y - zoomCenterY) * (getHeight() * scale / 2000.0f);
+        float margin = size * 0.5f;
+        if (x < -margin || x > getWidth() + margin
+                || y < -margin || y > getHeight() + margin) return;
+        drawEye(canvas, x, y, size, selected, label, hasScore, isSharp, score);
     }
 
     private void drawEye(Canvas canvas, float x, float y, float size, boolean selected,
@@ -152,7 +178,8 @@ final class EyeFocusOverlay extends View {
         float scoreWidth = paint.measureText(state);
         float scoreX = Math.max(2.0f, Math.min(getWidth() - scoreWidth - 2.0f,
                 x - scoreWidth * 0.5f));
-        float scoreY = Math.min(getHeight() - 2.0f, y + half + 11.0f * density);
+        float scoreY = Math.max(10.0f * density,
+                Math.min(getHeight() - 3.0f * density, y + half + 10.0f * density));
         canvas.drawText(state, scoreX, scoreY, paint);
     }
 }

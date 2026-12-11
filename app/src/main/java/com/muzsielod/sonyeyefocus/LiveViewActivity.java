@@ -1,12 +1,15 @@
 package com.muzsielod.sonyeyefocus;
 
 import android.app.Activity;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Point;
 import android.graphics.ImageFormat;
 import android.hardware.Camera;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -20,15 +23,22 @@ import android.widget.TextView;
 import android.util.Pair;
 
 import com.sony.scalar.hardware.CameraEx;
+import com.sony.scalar.hardware.CameraSequence;
+import com.sony.scalar.hardware.DeviceBuffer;
+import com.sony.scalar.hardware.DeviceMemory;
 import com.sony.scalar.meta.FaceInfo;
 import com.sony.scalar.sysutil.ScalarInput;
 
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 
 public final class LiveViewActivity extends Activity implements SurfaceHolder.Callback {
     private static final long SHARPNESS_SAMPLE_INTERVAL_MS = 180L;
-    private static final float MIN_SHARPNESS_SCORE = 500.0f;
+    // Tenengrad is mean squared luminance-gradient energy. The former 500-point
+    // floor was too high for the compressed low-resolution Sony preview frames.
+    private static final float MIN_SHARPNESS_SCORE = 35.0f;
+    private static final float SHARP_RELATIVE_THRESHOLD = 0.90f;
 
     /** Per-eye sharpness history, updated from preview frames. */
     private static final class SharpnessMeter {
@@ -58,7 +68,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             score = value;
             available = true;
             lastFrameAt = now;
-            boolean candidate = value >= MIN_SHARPNESS_SCORE && value >= peak * 0.86f;
+            boolean candidate = value >= MIN_SHARPNESS_SCORE
+                    && value >= peak * SHARP_RELATIVE_THRESHOLD;
             if (candidate) {
                 sharpFrames++;
                 softFrames = 0;
@@ -124,7 +135,16 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private int previewHeight = 0;
     private int previewFormat = -1;
     private boolean previewLumaSupported;
-    private boolean previewCallbackSeen;
+    private volatile boolean previewCallbackSeen;
+    private volatile boolean previewSequenceFailed;
+    private volatile boolean previewSequenceActive;
+    private volatile boolean previewSequenceFrameSeen;
+    private HandlerThread previewSequenceThread;
+    private Handler previewSequenceHandler;
+    private CameraSequence cameraSequence;
+    private ByteBuffer previewSequenceBuffer = ByteBuffer.allocateDirect(256 * 1024);
+    private int previewSequenceEmptyFrames;
+    private int previewSequenceErrors;
 
     private volatile Point leftEyePoint;
     private volatile Point rightEyePoint;
@@ -229,16 +249,16 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 Point eye = sharpnessEye;
                 SharpnessMeter meter = selectedSharpnessMeter();
                 if (eye != null && meter != null) {
-                    meter.update(calculateSharpness(data, eye, true), eye, now);
+                    updateSharpnessMeter(meter, calculateSharpness(data, eye, true), eye, now, "selected");
                 }
             } else {
                 Point left = leftEyeForSharpness;
                 Point right = rightEyeForSharpness;
                 if (left != null) {
-                    leftSharpness.update(calculateSharpness(data, left, false), left, now);
+                    updateSharpnessMeter(leftSharpness, calculateSharpness(data, left, false), left, now, "left");
                 }
                 if (right != null) {
-                    rightSharpness.update(calculateSharpness(data, right, false), right, now);
+                    updateSharpnessMeter(rightSharpness, calculateSharpness(data, right, false), right, now, "right");
                 }
             }
 
@@ -250,6 +270,17 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                         updateStatus(lastStatusMessage);
                     }
                 });
+            }
+        }
+    };
+
+    private final Runnable previewSequenceFallback = new Runnable() {
+        public void run() {
+            if (resumed && previewStarted && !previewCallbackSeen
+                    && !previewSequenceFrameSeen && !previewSequenceFailed) {
+                AppLog.write(LiveViewActivity.this,
+                        "Android PreviewCallback did not deliver a frame; trying Sony CameraSequence");
+                startSonyPreviewReader();
             }
         }
     };
@@ -360,13 +391,12 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             previewLumaSupported = previewFormat == ImageFormat.NV21
                     || previewFormat == ImageFormat.YV12 || previewFormat == ImageFormat.YUY2;
             previewCallbackSeen = false;
+            previewSequenceFailed = false;
+            previewSequenceFrameSeen = false;
             AppLog.write(this, "Camera opened. preview=" + previewWidth + "x" + previewHeight
-                    + " format=" + previewFormatName() + " lumaSharpness=" + previewLumaSupported
+                    + " format=" + previewFormatName() + " androidLumaCallback=" + previewLumaSupported
                     + " focusMode=" + parameters.getFocusMode()
                     + " eyeLossHold=" + EyeFocusSettings.eyeLossHoldLabel(eyeLossHoldSeconds));
-            if (!previewLumaSupported) {
-                AppLog.write(this, "Focus sharpness unavailable: unsupported preview pixel format " + previewFormat);
-            }
 
             setupMagnifier();
             setupFaceDetection(parameters);
@@ -462,6 +492,12 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 faceDetectionStarted = false;
                 AppLog.write(this, "CameraEx face detection start failed: " + error);
             }
+            handler.removeCallbacks(previewSequenceFallback);
+            if (previewLumaSupported) {
+                handler.postDelayed(previewSequenceFallback, 1600L);
+            } else {
+                startSonyPreviewReader();
+            }
             updateStatus(runtimeAutoEnabled
                     ? "Waiting for Sony eye coordinates..."
                     : "Live view - automatic eye magnification OFF");
@@ -469,6 +505,237 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             AppLog.write(this, "Preview start failed: " + error);
             updateStatus("Preview start failed: " + error.getClass().getSimpleName());
         }
+    }
+
+    /**
+     * Sony cameras may not invoke Android Camera.PreviewCallback at all.
+     * CameraSequence is the Sony-specific pull-based preview path documented by
+     * OpenMemories. It is started only as a fallback so the working native preview
+     * and face tracking are not changed when the Android callback is available.
+     */
+    private void startSonyPreviewReader() {
+        if (!resumed || !previewStarted || cameraEx == null
+                || previewSequenceThread != null || previewSequenceFailed) return;
+
+        final CameraEx source = cameraEx;
+        final HandlerThread worker = new HandlerThread("EyeFocusSonyPreview");
+        worker.start();
+        previewSequenceThread = worker;
+        previewSequenceHandler = new Handler(worker.getLooper());
+        final Handler workerHandler = previewSequenceHandler;
+
+        workerHandler.post(new Runnable() {
+            public void run() {
+                CameraSequence sequence = null;
+                try {
+                    sequence = CameraSequence.open(source);
+                    if (sequence == null) throw new IllegalStateException("CameraSequence.open returned null");
+
+                    CameraSequence.Options options = new CameraSequence.Options();
+                    options.setOption(CameraSequence.Options.PREVIEW_FRAME_RATE, 5000);
+                    options.setOption(CameraSequence.Options.PREVIEW_FRAME_WIDTH, 640);
+                    options.setOption(CameraSequence.Options.PREVIEW_FRAME_HEIGHT, 480);
+                    // 256 is the JPEG preview format used by the OpenMemories live-preview example.
+                    options.setOption(CameraSequence.Options.PREVIEW_FRAME_FORMAT, 256);
+                    options.setOption(CameraSequence.Options.PREVIEW_FRAME_MAX_NUM, 1);
+                    options.setOption(CameraSequence.Options.JPEG_COMPRESS_MAX_SIZE, 256);
+                    options.setOption(CameraSequence.Options.JPEG_COMPRESS_RATE_DENOM, 5);
+                    sequence.startPreviewSequence(options);
+
+                    if (source != cameraEx || !resumed || !previewStarted) {
+                        try { sequence.stopPreviewSequence(); } catch (Throwable ignored) {}
+                        try { sequence.release(); } catch (Throwable ignored) {}
+                        worker.quit();
+                        return;
+                    }
+
+                    cameraSequence = sequence;
+                    previewSequenceActive = true;
+                    previewSequenceEmptyFrames = 0;
+                    previewSequenceErrors = 0;
+                    AppLog.write(LiveViewActivity.this,
+                            "Sony CameraSequence preview started: 640x480, 5fps request, format=256");
+                    pollSonyPreviewFrame(workerHandler, worker);
+                } catch (Throwable error) {
+                    if (sequence != null) {
+                        try { sequence.stopPreviewSequence(); } catch (Throwable ignored) {}
+                        try { sequence.release(); } catch (Throwable ignored) {}
+                    }
+                    previewSequenceActive = false;
+                    previewSequenceFailed = true;
+                    AppLog.write(LiveViewActivity.this,
+                            "Sony CameraSequence preview unavailable on this body: " + error);
+                    if (previewSequenceThread == worker) {
+                        previewSequenceThread = null;
+                        previewSequenceHandler = null;
+                    }
+                    worker.quit();
+                    handler.post(new Runnable() {
+                        public void run() {
+                            updateStatus(lastStatusMessage);
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    private void pollSonyPreviewFrame(final Handler workerHandler, final HandlerThread worker) {
+        if (!previewSequenceActive || cameraSequence == null) return;
+
+        DeviceMemory[] memories = null;
+        try {
+            memories = cameraSequence.getPreviewSequenceFrames(1);
+            if (memories == null || memories.length == 0 || memories[0] == null) {
+                previewSequenceEmptyFrames++;
+                if (previewSequenceEmptyFrames == 1 || previewSequenceEmptyFrames % 10 == 0) {
+                    AppLog.write(this, "CameraSequence returned no frame; empty count="
+                            + previewSequenceEmptyFrames);
+                }
+            } else if (!(memories[0] instanceof DeviceBuffer)) {
+                throw new IllegalStateException("Preview memory is not a DeviceBuffer: "
+                        + memories[0].getClass().getName());
+            } else {
+                DeviceBuffer deviceBuffer = (DeviceBuffer) memories[0];
+                int size = deviceBuffer.getSize();
+                if (size <= 0 || size > 1024 * 1024) {
+                    throw new IllegalStateException("Unexpected CameraSequence frame size=" + size);
+                }
+                if (size > previewSequenceBuffer.capacity()) {
+                    previewSequenceBuffer = ByteBuffer.allocateDirect(size);
+                }
+                previewSequenceBuffer.clear();
+                deviceBuffer.read(previewSequenceBuffer, size, 0);
+                previewSequenceBuffer.position(0);
+
+                byte[] jpeg = new byte[size];
+                previewSequenceBuffer.get(jpeg, 0, size);
+                if (size >= 4 && (jpeg[0] & 0xff) == 0xff && (jpeg[1] & 0xff) == 0xd8) {
+                    Bitmap bitmap = BitmapFactory.decodeByteArray(jpeg, 0, size);
+                    if (bitmap != null) {
+                        previewSequenceFrameSeen = true;
+                        processSonyPreviewBitmap(bitmap);
+                        bitmap.recycle();
+                        previewSequenceErrors = 0;
+                    } else {
+                        throw new IllegalStateException("CameraSequence frame has JPEG header but decode failed");
+                    }
+                } else {
+                    throw new IllegalStateException("CameraSequence format=256 was not JPEG; size="
+                            + size + " header=" + hexByte(jpeg[0]) + " " + hexByte(jpeg[1])
+                            + " " + hexByte(jpeg[2]) + " " + hexByte(jpeg[3]));
+                }
+            }
+        } catch (Throwable error) {
+            previewSequenceErrors++;
+            if (previewSequenceErrors == 1 || previewSequenceErrors >= 3) {
+                AppLog.write(this, "CameraSequence frame read/decode error "
+                        + previewSequenceErrors + ": " + error);
+            }
+            if (previewSequenceErrors >= 3) {
+                previewSequenceActive = false;
+                previewSequenceFailed = true;
+                stopSonyPreviewReader();
+                return;
+            }
+        } finally {
+            if (memories != null) {
+                for (int i = 0; i < memories.length; i++) {
+                    if (memories[i] != null) {
+                        try { memories[i].release(); } catch (Throwable ignored) {}
+                    }
+                }
+            }
+        }
+
+        if (previewSequenceActive && previewSequenceThread == worker) {
+            workerHandler.postDelayed(new Runnable() {
+                public void run() {
+                    pollSonyPreviewFrame(workerHandler, worker);
+                }
+            }, 250L);
+        }
+    }
+
+    private void processSonyPreviewBitmap(Bitmap bitmap) {
+        long now = SystemClock.uptimeMillis();
+        Point left = copyPoint(leftEyeForSharpness);
+        Point right = copyPoint(rightEyeForSharpness);
+        boolean transitioned = false;
+
+        if (left != null) {
+            boolean before = leftSharpness.good;
+            leftSharpness.update(calculateSharpness(bitmap, left), left, now);
+            transitioned = transitioned || before != leftSharpness.good;
+        }
+        if (right != null) {
+            boolean before = rightSharpness.good;
+            rightSharpness.update(calculateSharpness(bitmap, right), right, now);
+            transitioned = transitioned || before != rightSharpness.good;
+        }
+
+        if (!previewSequenceFrameSeen || transitioned) {
+            AppLog.write(this, "CameraSequence sharpness frame "
+                    + bitmap.getWidth() + "x" + bitmap.getHeight()
+                    + " left=" + scoreText(leftSharpness) + (leftSharpness.good ? "/GREEN" : "/AMBER")
+                    + " right=" + scoreText(rightSharpness) + (rightSharpness.good ? "/GREEN" : "/AMBER")
+                    + " format=JPEG");
+        }
+
+        if (now - lastSharpnessUiAt > 350L || transitioned) {
+            lastSharpnessUiAt = now;
+            handler.post(new Runnable() {
+                public void run() {
+                    updateEyeOverlay();
+                    updateStatus(lastStatusMessage);
+                }
+            });
+        }
+    }
+
+    private void stopSonyPreviewReader() {
+        previewSequenceActive = false;
+        final Handler workerHandler = previewSequenceHandler;
+        final HandlerThread worker = previewSequenceThread;
+        if (workerHandler == null || worker == null) return;
+
+        workerHandler.removeCallbacksAndMessages(null);
+        workerHandler.post(new Runnable() {
+            public void run() {
+                CameraSequence sequence = cameraSequence;
+                cameraSequence = null;
+                if (sequence != null) {
+                    try { sequence.stopPreviewSequence(); } catch (Throwable error) {
+                        AppLog.write(LiveViewActivity.this, "Stopping CameraSequence: " + error);
+                    }
+                    try { sequence.release(); } catch (Throwable error) {
+                        AppLog.write(LiveViewActivity.this, "Releasing CameraSequence: " + error);
+                    }
+                }
+                worker.quit();
+            }
+        });
+
+        if (Thread.currentThread() != worker) {
+            try {
+                worker.join(500L);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        if (worker.isAlive()) {
+            AppLog.write(this, "CameraSequence reader did not stop within 500ms; requesting thread quit");
+            worker.quit();
+        }
+        if (previewSequenceThread == worker) {
+            previewSequenceThread = null;
+            previewSequenceHandler = null;
+        }
+    }
+
+    private static String hexByte(byte value) {
+        String text = Integer.toHexString(value & 0xff).toUpperCase(java.util.Locale.US);
+        return text.length() == 1 ? "0" + text : text;
     }
 
     private void processFaces(FaceInfo[] faces) {
@@ -758,6 +1025,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private void capture() {
         if (cameraEx == null || normalCamera == null || capturing || !previewStarted) return;
         capturing = true;
+        handler.removeCallbacks(previewSequenceFallback);
+        stopSonyPreviewReader();
         stopMagnification("Returning to full frame for capture");
         manualOverride = false;
         try {
@@ -778,11 +1047,13 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 public void run() {
                     if (!resumed || normalCamera == null) return;
                     try {
-                        normalCamera.setPreviewCallback(previewLumaSupported ? sharpnessPreviewCallback : null);
                         normalCamera.startPreview();
                         previewStarted = true;
                         cameraEx.startFaceDetection(5);
                         faceDetectionStarted = true;
+                        handler.removeCallbacks(previewSequenceFallback);
+                        if (previewLumaSupported) handler.postDelayed(previewSequenceFallback, 1600L);
+                        else startSonyPreviewReader();
                         AppLog.write(LiveViewActivity.this, "Preview and face detection restarted after capture");
                         updateStatus("Capture requested - live view resumed");
                     } catch (Throwable error) {
@@ -798,14 +1069,17 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             AppLog.write(this, "Capture request failed: " + error);
             updateStatus("Capture failed: " + error.getClass().getSimpleName());
             try {
-                normalCamera.setPreviewCallback(previewLumaSupported ? sharpnessPreviewCallback : null);
                 normalCamera.startPreview();
                 previewStarted = true;
+                if (previewLumaSupported) handler.postDelayed(previewSequenceFallback, 1600L);
+                else startSonyPreviewReader();
             } catch (Throwable ignored) {}
         }
     }
 
     private void stopPreviewOnly() {
+        handler.removeCallbacks(previewSequenceFallback);
+        stopSonyPreviewReader();
         if (normalCamera != null && previewStarted) {
             try { normalCamera.setPreviewCallback(null); } catch (Throwable ignored) {}
             try {
@@ -818,6 +1092,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private void releaseCamera() {
+        handler.removeCallbacks(previewSequenceFallback);
+        stopSonyPreviewReader();
         if (cameraEx != null) {
             try { cameraEx.stopFaceDetection(); } catch (Throwable ignored) {}
             try { cameraEx.stopPreviewMagnification(); } catch (Throwable ignored) {}
@@ -868,7 +1144,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         if (eyeOverlay != null) {
             SharpnessMeter selected = selectedSharpnessMeter();
             eyeOverlay.setTargets(leftEyePoint, rightEyePoint, currentEye, magnified,
-                    manualOverride,
+                    manualOverride, magnifierX, magnifierY, magnificationFactor,
                     leftSharpness.available, leftSharpness.good, leftSharpness.score,
                     rightSharpness.available, rightSharpness.good, rightSharpness.score,
                     selected != null && selected.available,
@@ -877,40 +1153,26 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         }
     }
 
-    private String previewFormatName() {
-        if (previewFormat == ImageFormat.NV21) return "NV21";
-        if (previewFormat == ImageFormat.YV12) return "YV12";
-        if (previewFormat == ImageFormat.YUY2) return "YUY2";
-        return "format-" + previewFormat;
+    private static int luminance(int color) {
+        int red = (color >> 16) & 0xff;
+        int green = (color >> 8) & 0xff;
+        int blue = color & 0xff;
+        return (red * 77 + green * 150 + blue * 29) >> 8;
     }
 
-    private int calculateSharpness(byte[] frame, Point eye, boolean zoomed) {
-        int width = previewWidth;
-        int height = previewHeight;
-        if (width < 32 || height < 32 || frame == null || eye == null) return -1;
+    private int calculateSharpness(Bitmap frame, Point eye) {
+        if (frame == null || eye == null) return -1;
+        int width = frame.getWidth();
+        int height = frame.getHeight();
+        if (width < 32 || height < 32) return -1;
 
-        int pixelStride = previewFormat == ImageFormat.YUY2 ? 2 : 1;
-        int rowStride;
-        if (previewFormat == ImageFormat.YV12) {
-            rowStride = (width + 15) & ~15;
-        } else if (previewFormat == ImageFormat.YUY2) {
-            rowStride = width * 2;
-        } else if (previewFormat == ImageFormat.NV21) {
-            rowStride = width;
-        } else {
-            return -1;
-        }
-        if (frame.length < rowStride * height) return -1;
-
-        int centerX = zoomed ? width / 2
-                : (int) (((long) (eye.x + 1000) * width) / 2000L);
-        int centerY = zoomed ? height / 2
-                : (int) (((long) (eye.y + 1000) * height) / 2000L);
+        int centerX = (int) (((long) (eye.x + 1000) * width) / 2000L);
+        int centerY = (int) (((long) (eye.y + 1000) * height) / 2000L);
         centerX = EyeFocusSettings.clamp(centerX, 2, width - 3);
         centerY = EyeFocusSettings.clamp(centerY, 2, height - 3);
 
-        int radiusX = Math.max(10, Math.min(22, width / 22));
-        int radiusY = Math.max(10, Math.min(22, height / 22));
+        int radiusX = Math.max(8, Math.min(18, width / 35));
+        int radiusY = Math.max(8, Math.min(18, height / 35));
         int left = Math.max(1, centerX - radiusX);
         int right = Math.min(width - 2, centerX + radiusX);
         int top = Math.max(1, centerY - radiusY);
@@ -919,18 +1181,28 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         long energy = 0L;
         int count = 0;
         for (int y = top + 1; y < bottom - 1; y += 2) {
-            int row = y * rowStride;
             for (int x = left + 1; x < right - 1; x += 2) {
-                int index = row + x * pixelStride;
-                int gx = (frame[index + pixelStride] & 0xff)
-                        - (frame[index - pixelStride] & 0xff);
-                int gy = (frame[index + rowStride] & 0xff)
-                        - (frame[index - rowStride] & 0xff);
+                int gx = luminance(frame.getPixel(x + 1, y))
+                        - luminance(frame.getPixel(x - 1, y));
+                int gy = luminance(frame.getPixel(x, y + 1))
+                        - luminance(frame.getPixel(x, y - 1));
                 energy += (long) gx * gx + (long) gy * gy;
                 count++;
             }
         }
         return count == 0 ? -1 : (int) (energy / count);
+    }
+
+    private void updateSharpnessMeter(SharpnessMeter meter, float score,
+                                      Point anchor, long now, String eyeName) {
+        boolean wasGood = meter.good;
+        meter.update(score, anchor, now);
+        if (wasGood != meter.good) {
+            AppLog.write(this, "Sharpness state changed: eye=" + eyeName
+                    + " state=" + (meter.good ? "GREEN" : "AMBER")
+                    + " score=" + score + " floor=" + MIN_SHARPNESS_SCORE
+                    + " relativeThreshold=" + SHARP_RELATIVE_THRESHOLD);
+        }
     }
 
     private static String scoreText(SharpnessMeter meter) {
@@ -949,8 +1221,12 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         }
         String holdText = eyeLossHoldSeconds == 0 ? "HOLD: UNTIL SHUTTER"
                 : "HOLD: " + eyeLossHoldSeconds + "s";
+        String previewText = previewCallbackSeen ? "ANDROID PREVIEW"
+                : (previewSequenceFrameSeen ? "SONY PREVIEW"
+                : (previewSequenceFailed ? "PREVIEW DATA UNAVAILABLE" : "WAITING FOR PREVIEW DATA"));
         final String text = message + "\n" + focusText + "  " + holdText
-                + "  |  FN: AUTO  ENTER: manual/resume  ARROWS: move  SHUTTER: capture";
+                + "  |  " + previewText
+                + "\nFN: AUTO  ENTER: manual/resume  ARROWS: move  SHUTTER: capture";
         if (statusView != null) statusView.setText(text);
     }
 
