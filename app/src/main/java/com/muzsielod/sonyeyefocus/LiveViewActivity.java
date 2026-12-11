@@ -249,8 +249,19 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private void setupFaceDetection(Camera.Parameters parameters) {
+        // Register the listener independently: a rejected mode write must not suppress callbacks.
         try {
-            CameraEx.ParametersModifier modifier = cameraEx.createParametersModifier(parameters);
+            cameraEx.setFaceDetectionListener(faceListener);
+            AppLog.write(this, "CameraEx FaceDetectionListener registered");
+        } catch (Throwable error) {
+            AppLog.write(this, "FaceDetectionListener registration failed: " + error);
+            updateStatus("Face listener unavailable - see diagnostics");
+            return;
+        }
+
+        try {
+            Camera.Parameters current = normalCamera.getParameters();
+            CameraEx.ParametersModifier modifier = cameraEx.createParametersModifier(current);
             List modes = modifier.getSupportedFaceDetectionModes();
             AppLog.write(this, "Supported face detection modes: " + modes);
             String faceMode = null;
@@ -259,16 +270,14 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
             if (faceMode != null && !"off".equals(faceMode)) {
                 modifier.setFaceDetectionMode(faceMode);
-                normalCamera.setParameters(parameters);
+                normalCamera.setParameters(current);
                 AppLog.write(this, "Face detection mode requested: " + faceMode);
             } else {
                 AppLog.write(this, "No active face detection mode reported by camera");
             }
-
-            cameraEx.setFaceDetectionListener(faceListener);
         } catch (Throwable error) {
-            AppLog.write(this, "Face detection setup failed: " + error);
-            updateStatus("Face detection setup failed - see diagnostics");
+            AppLog.write(this, "Face detection mode configuration failed; listener remains registered: " + error);
+            updateStatus("Face mode setting rejected - checking listener support");
         }
     }
 

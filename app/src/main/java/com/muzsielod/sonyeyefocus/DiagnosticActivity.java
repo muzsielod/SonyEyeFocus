@@ -206,14 +206,19 @@ public final class DiagnosticActivity extends Activity implements SurfaceHolder.
 
             cameraEx.setPreviewMagnificationListener(magnificationListener);
             cameraEx.setFaceDetectionListener(faceListener);
+            log("FaceDetectionListener registered.");
 
-            String mode = chooseFaceMode(modifier.getSupportedFaceDetectionModes());
-            if (mode != null) {
-                modifier.setFaceDetectionMode(mode);
-                normalCamera.setParameters(parameters);
-                log("Face detection mode applied: " + mode);
-            } else {
-                log("No enabled face-detection mode reported.");
+            try {
+                String mode = chooseFaceMode(modifier.getSupportedFaceDetectionModes());
+                if (mode != null) {
+                    modifier.setFaceDetectionMode(mode);
+                    normalCamera.setParameters(parameters);
+                    log("Face detection mode applied: " + mode);
+                } else {
+                    log("No enabled face-detection mode reported.");
+                }
+            } catch (Throwable error) {
+                log("Face-detection mode configuration rejected; proceeding to test listener: " + error);
             }
 
             normalCamera.setPreviewDisplay(surfaceHolder);
