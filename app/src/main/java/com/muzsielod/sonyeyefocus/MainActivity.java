@@ -22,6 +22,7 @@ public final class MainActivity extends Activity {
     private final Handler handler = new Handler();
     private final TextView[] rows = new TextView[7];
     private LinearLayout menu;
+    private ScrollView menuScroll;
     private TextView footer;
     private int selected;
     private boolean deleteLongPressed;
@@ -66,6 +67,8 @@ public final class MainActivity extends Activity {
         root.addView(subtitle, new LinearLayout.LayoutParams(-1, 30));
 
         ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        menuScroll = scroll;
         menu = new LinearLayout(this);
         menu.setOrientation(LinearLayout.VERTICAL);
         String[] labels = new String[] {
@@ -83,6 +86,7 @@ public final class MainActivity extends Activity {
             row.setTextColor(Color.WHITE);
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setPadding(16, 5, 16, 5);
+            row.setFocusable(true);
             rows[i] = row;
             menu.addView(row, new LinearLayout.LayoutParams(-1, 52));
         }
@@ -123,7 +127,29 @@ public final class MainActivity extends Activity {
             rows[i].setText((i == selected ? "▶  " : "   ") + label);
             rows[i].setBackgroundColor(i == selected ? Color.rgb(35, 75, 110) : Color.BLACK);
             rows[i].setTextColor(i == selected ? Color.WHITE : Color.rgb(205, 215, 225));
+            rows[i].setSelected(i == selected);
         }
+        keepSelectedRowVisible();
+    }
+
+    private void keepSelectedRowVisible() {
+        if (menuScroll == null) return;
+        menuScroll.post(new Runnable() {
+            public void run() {
+                if (selected < 0 || selected >= rows.length || menuScroll.getHeight() <= 0) return;
+                TextView selectedRow = rows[selected];
+                int visibleTop = menuScroll.getScrollY();
+                int visibleBottom = visibleTop + menuScroll.getHeight();
+                int rowTop = selectedRow.getTop();
+                int rowBottom = selectedRow.getBottom();
+                if (rowTop < visibleTop) {
+                    menuScroll.scrollTo(0, rowTop);
+                } else if (rowBottom > visibleBottom) {
+                    menuScroll.scrollTo(0, rowBottom - menuScroll.getHeight());
+                }
+                selectedRow.requestFocus();
+            }
+        });
     }
 
     private void changeSelected(int direction) {
@@ -177,6 +203,7 @@ public final class MainActivity extends Activity {
         // Reset the key state when returning from Diagnostics so the next hold works.
         handler.removeCallbacks(deleteLongPress);
         deleteIsDown = false;
+        renderMenu();
         // Preserve the consumed long-press until a possible key-up is received.
         // If key-up already happened while Diagnostics was foregrounded, the next
         // key-down resets this flag before scheduling another hold.

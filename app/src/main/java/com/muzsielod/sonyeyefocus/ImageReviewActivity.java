@@ -4,7 +4,9 @@ import android.app.Activity;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.BitmapRegionDecoder;
 import android.graphics.Matrix;
+import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.BaseColumns;
@@ -21,9 +23,13 @@ import com.sony.scalar.media.AvindexContentInfo;
 import com.sony.scalar.provider.AvindexStore;
 import com.sony.scalar.sysutil.ScalarInput;
 
+import java.io.ByteArrayInputStream;
+import java.io.InputStream;
 import java.util.ArrayList;
 
 public final class ImageReviewActivity extends Activity {
+    private static final int[] ZOOM_LEVELS = new int[] { 1, 2, 4, 8 };
+
     private Uri imagesUri;
     private Cursor imagesCursor;
     private long[] imageIds = new long[0];
@@ -31,7 +37,21 @@ public final class ImageReviewActivity extends Activity {
     private int selectedIndex;
     private ImageView imageView;
     private TextView infoView;
+
     private Bitmap currentBitmap;
+    private BitmapRegionDecoder currentDecoder;
+    private int sourceWidth;
+    private int sourceHeight;
+    private int imageOrientation = 1;
+    private int zoomIndex;
+    private boolean screenNailFallback;
+
+    // On the original ILCE-7, a verified MakerNote AF-point coordinate is not
+    // available. For the most recent EyeFocus capture we can instead use the
+    // tracked eye position saved at shutter time. Older photos use image centre.
+    private boolean capturedEyeAnchorAvailable;
+    private float capturedEyeX = 0.5f;
+    private float capturedEyeY = 0.5f;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -41,11 +61,16 @@ public final class ImageReviewActivity extends Activity {
                 WindowManager.LayoutParams.FLAG_FULLSCREEN);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
+        capturedEyeAnchorAvailable = getIntent().getBooleanExtra("eye_anchor_valid", false);
+        capturedEyeX = clamp01(getIntent().getFloatExtra("eye_anchor_x", 0.5f));
+        capturedEyeY = clamp01(getIntent().getFloatExtra("eye_anchor_y", 0.5f));
+
         buildUi();
         loadImageIndex();
         if (state != null) {
             int restored = state.getInt("selected_index", 0);
             if (restored >= 0 && restored < imageIds.length) selectedIndex = restored;
+            zoomIndex = 0;
         }
         showSelectedImage();
     }
@@ -108,56 +133,169 @@ public final class ImageReviewActivity extends Activity {
     }
 
     private void showSelectedImage() {
+        recycleCurrentImage();
+        zoomIndex = 0;
+
         if (imageIds.length == 0) {
             imageView.setImageDrawable(null);
             infoView.setText("No photos found on the memory card.\nPLAY or DELETE: return to live view");
             return;
         }
 
-        if (currentBitmap != null) {
-            imageView.setImageDrawable(null);
-            currentBitmap.recycle();
-            currentBitmap = null;
-        }
-
         try {
-            byte[] data = AvindexStore.Images.Media.getScreennail(
-                    getContentResolver(), imagesUri, imageIds[selectedIndex]);
-            if (data == null || data.length == 0) {
-                throw new IllegalStateException("No JPEG preview available for this photo");
-            }
+            imageOrientation = readOrientation(imageIds[selectedIndex]);
+            screenNailFallback = false;
+            currentDecoder = openFullResolutionDecoder(imageIds[selectedIndex]);
 
-            Bitmap decoded = BitmapFactory.decodeByteArray(data, 0, data.length);
-            if (decoded == null) throw new IllegalStateException("Could not decode photo preview");
-
-            int orientation = 1;
-            AvindexContentInfo meta = null;
-            try {
-                meta = AvindexStore.Images.Media.getImageInfo(
+            if (currentDecoder == null) {
+                byte[] thumbnail = AvindexStore.Images.Media.getScreennail(
                         getContentResolver(), imagesUri, imageIds[selectedIndex]);
-                if (meta != null) {
-                    orientation = meta.getAttributeInt(AvindexContentInfo.TAG_ORIENTATION, 1);
+                if (thumbnail == null || thumbnail.length == 0) {
+                    throw new IllegalStateException("No JPEG or screen-nail preview available");
                 }
-            } catch (Throwable ignored) {
-            } finally {
-                if (meta != null) {
-                    try { meta.recycle(); } catch (Throwable ignored) {}
-                }
+                currentDecoder = BitmapRegionDecoder.newInstance(
+                        new ByteArrayInputStream(thumbnail), false);
+                screenNailFallback = true;
             }
 
-            currentBitmap = orient(decoded, orientation);
-            imageView.setImageBitmap(currentBitmap);
-            imageView.setVisibility(ImageView.VISIBLE);
-            infoView.setText((selectedIndex + 1) + " / " + imageIds.length + "    "
-                    + imageNames[selectedIndex]
-                    + "\nLEFT/RIGHT: previous/next    PLAY or DELETE: return to EyeFocus");
+            if (currentDecoder == null) throw new IllegalStateException("Could not open photo decoder");
+            sourceWidth = currentDecoder.getWidth();
+            sourceHeight = currentDecoder.getHeight();
+            if (sourceWidth < 1 || sourceHeight < 1) {
+                throw new IllegalStateException("Invalid image dimensions");
+            }
+
+            final int renderedIndex = selectedIndex;
+            final BitmapRegionDecoder renderedDecoder = currentDecoder;
+            imageView.post(new Runnable() {
+                public void run() {
+                    if (renderedIndex != selectedIndex || renderedDecoder != currentDecoder) return;
+                    renderCurrentFrame();
+                }
+            });
+            updateInfo();
         } catch (Throwable error) {
+            recycleCurrentImage();
             imageView.setImageDrawable(null);
             infoView.setText(imageNames[selectedIndex] + "\nPreview unavailable: "
                     + error.getClass().getSimpleName()
                     + "\nLEFT/RIGHT: previous/next    PLAY or DELETE: return");
             AppLog.write(this, "Image review failed for id=" + imageIds[selectedIndex] + ": " + error);
         }
+    }
+
+    private BitmapRegionDecoder openFullResolutionDecoder(long imageId) {
+        InputStream input = null;
+        try {
+            input = AvindexStore.Images.Media.getJpegImageInputStream(
+                    getContentResolver(), imagesUri, imageId);
+            if (input != null) {
+                return BitmapRegionDecoder.newInstance(input, false);
+            }
+        } catch (Throwable error) {
+            AppLog.write(this, "Full-resolution JPEG decoder unavailable for id=" + imageId + ": " + error);
+        } finally {
+            if (input != null) {
+                try { input.close(); } catch (Throwable ignored) {}
+            }
+        }
+        return null;
+    }
+
+    private int readOrientation(long imageId) {
+        AvindexContentInfo meta = null;
+        try {
+            meta = AvindexStore.Images.Media.getImageInfo(
+                    getContentResolver(), imagesUri, imageId);
+            if (meta != null) {
+                return meta.getAttributeInt(AvindexContentInfo.TAG_ORIENTATION, 1);
+            }
+        } catch (Throwable error) {
+            AppLog.write(this, "Image orientation unavailable: " + error);
+        } finally {
+            if (meta != null) {
+                try { meta.recycle(); } catch (Throwable ignored) {}
+            }
+        }
+        return 1;
+    }
+
+    private void renderCurrentFrame() {
+        if (currentDecoder == null || imageView == null) return;
+        int viewWidth = imageView.getWidth();
+        int viewHeight = imageView.getHeight();
+        if (viewWidth < 2 || viewHeight < 2) return;
+
+        int factor = ZOOM_LEVELS[zoomIndex];
+        Rect crop = makeCropRect(factor, viewWidth, viewHeight);
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inSampleSize = chooseSampleSize(crop.width(), crop.height(), viewWidth, viewHeight);
+        options.inPreferredConfig = Bitmap.Config.RGB_565;
+
+        Bitmap decoded = null;
+        try {
+            decoded = currentDecoder.decodeRegion(crop, options);
+            if (decoded == null) throw new IllegalStateException("Image region could not be decoded");
+            currentBitmap = orient(decoded, imageOrientation);
+            decoded = null;
+            imageView.setImageBitmap(currentBitmap);
+            updateInfo();
+        } catch (Throwable error) {
+            if (decoded != null && !decoded.isRecycled()) decoded.recycle();
+            AppLog.write(this, "Photo zoom decode failed at " + factor + "x: " + error);
+            if (factor > 1) {
+                zoomIndex = 0;
+                renderCurrentFrame();
+            } else {
+                infoView.setText(imageNames[selectedIndex] + "\nImage decode failed: "
+                        + error.getClass().getSimpleName());
+            }
+        }
+    }
+
+    private Rect makeCropRect(int factor, int viewWidth, int viewHeight) {
+        if (factor <= 1) return new Rect(0, 0, sourceWidth, sourceHeight);
+
+        boolean rotated = imageOrientation == 6 || imageOrientation == 8;
+        float rawViewAspect = rotated
+                ? (float) viewHeight / (float) viewWidth
+                : (float) viewWidth / (float) viewHeight;
+
+        float baseHeight = Math.min((float) sourceHeight,
+                (float) sourceWidth / rawViewAspect);
+        float cropHeight = baseHeight / (float) factor;
+        float cropWidth = cropHeight * rawViewAspect;
+        if (cropWidth > sourceWidth) {
+            cropWidth = sourceWidth;
+            cropHeight = cropWidth / rawViewAspect;
+        }
+        if (cropHeight > sourceHeight) {
+            cropHeight = sourceHeight;
+            cropWidth = cropHeight * rawViewAspect;
+        }
+
+        float anchorX = capturedEyeAnchorAvailable && selectedIndex == 0 ? capturedEyeX : 0.5f;
+        float anchorY = capturedEyeAnchorAvailable && selectedIndex == 0 ? capturedEyeY : 0.5f;
+        float centreX = anchorX * sourceWidth;
+        float centreY = anchorY * sourceHeight;
+
+        int left = Math.round(centreX - cropWidth * 0.5f);
+        int top = Math.round(centreY - cropHeight * 0.5f);
+        int width = Math.max(2, Math.round(cropWidth));
+        int height = Math.max(2, Math.round(cropHeight));
+        left = clamp(left, 0, sourceWidth - width);
+        top = clamp(top, 0, sourceHeight - height);
+        return new Rect(left, top, left + width, top + height);
+    }
+
+    private static int chooseSampleSize(int regionWidth, int regionHeight,
+                                        int viewWidth, int viewHeight) {
+        int ratioWidth = Math.max(1, regionWidth / Math.max(1, viewWidth));
+        int ratioHeight = Math.max(1, regionHeight / Math.max(1, viewHeight));
+        int ratio = Math.min(ratioWidth, ratioHeight);
+        int sample = 1;
+        while (sample <= 8 && sample * 2 <= ratio) sample *= 2;
+        return sample;
     }
 
     private Bitmap orient(Bitmap bitmap, int exifOrientation) {
@@ -175,9 +313,62 @@ public final class ImageReviewActivity extends Activity {
         return rotated;
     }
 
+    private void zoomIn() {
+        if (currentDecoder == null || zoomIndex >= ZOOM_LEVELS.length - 1) return;
+        zoomIndex++;
+        renderCurrentFrame();
+    }
+
+    private void zoomOut() {
+        if (currentDecoder == null || zoomIndex <= 0) return;
+        zoomIndex--;
+        renderCurrentFrame();
+    }
+
+    private void updateInfo() {
+        if (infoView == null || imageIds.length == 0) return;
+        String anchor = capturedEyeAnchorAvailable && selectedIndex == 0
+                ? "EyeFocus eye target" : "image centre";
+        String source = screenNailFallback ? "screen preview" : "full JPEG";
+        infoView.setText((selectedIndex + 1) + " / " + imageIds.length + "    "
+                + imageNames[selectedIndex] + "    " + ZOOM_LEVELS[zoomIndex] + "x"
+                + "\nAF/MF: zoom in    CUSTOM 2: zoom out    LEFT/RIGHT: previous/next"
+                + "\nZoom anchor: " + anchor + "    Source: " + source
+                + "    PLAY or DELETE: return");
+    }
+
+    private void recycleCurrentImage() {
+        imageView.setImageDrawable(null);
+        if (currentBitmap != null) {
+            if (!currentBitmap.isRecycled()) currentBitmap.recycle();
+            currentBitmap = null;
+        }
+        if (currentDecoder != null) {
+            try { currentDecoder.recycle(); } catch (Throwable ignored) {}
+            currentDecoder = null;
+        }
+        sourceWidth = 0;
+        sourceHeight = 0;
+    }
+
+    private static float clamp01(float value) {
+        if (value < 0.0f) return 0.0f;
+        if (value > 1.0f) return 1.0f;
+        return value;
+    }
+
+    private static int clamp(int value, int minimum, int maximum) {
+        return Math.max(minimum, Math.min(maximum, value));
+    }
+
     private static int scan(KeyEvent event) {
         int value = event.getScanCode();
         return value == 0 ? event.getKeyCode() : value;
+    }
+
+    private boolean isAfMf(int code) {
+        return code == ScalarInput.ISV_KEY_AFMF
+                || code == ScalarInput.ISV_KEY_AEL_AFMF;
     }
 
     private void returnToLiveView() {
@@ -187,6 +378,14 @@ public final class ImageReviewActivity extends Activity {
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         int code = scan(event);
+        if (isAfMf(code)) {
+            if (event.getRepeatCount() == 0) zoomIn();
+            return true;
+        }
+        if (code == ScalarInput.ISV_KEY_CUSTOM2) {
+            if (event.getRepeatCount() == 0) zoomOut();
+            return true;
+        }
         if (code == ScalarInput.ISV_KEY_DELETE || code == ScalarInput.ISV_KEY_SK2
                 || code == ScalarInput.ISV_KEY_PLAY || code == ScalarInput.ISV_KEY_MENU
                 || keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_MENU) {
@@ -218,13 +417,10 @@ public final class ImageReviewActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        recycleCurrentImage();
         if (imagesCursor != null) {
             try { imagesCursor.close(); } catch (Throwable ignored) {}
             imagesCursor = null;
-        }
-        if (currentBitmap != null) {
-            currentBitmap.recycle();
-            currentBitmap = null;
         }
         super.onDestroy();
     }

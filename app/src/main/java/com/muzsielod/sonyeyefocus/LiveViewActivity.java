@@ -123,6 +123,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private boolean capturing;
     private boolean runtimeAutoEnabled;
     private boolean cameraMenuOpen;
+    private Point lastCaptureEye;
 
     private int selectedMagnificationLevel;
     private int magnificationFactor = 100;
@@ -1044,6 +1045,13 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private void capture() {
         if (cameraEx == null || normalCamera == null || capturing || !previewStarted) return;
         capturing = true;
+        long captureNow = SystemClock.uptimeMillis();
+        lastCaptureEye = currentEye != null && lastEyeSeenAt > 0L
+                && captureNow - lastEyeSeenAt <= 1500L
+                ? new Point(currentEye.x, currentEye.y) : null;
+        AppLog.write(this, lastCaptureEye == null
+                ? "Capture zoom anchor: none; photo review will use image centre"
+                : "Capture zoom anchor saved from tracked eye: " + lastCaptureEye);
         handler.removeCallbacks(previewSequenceFallback);
         stopSonyPreviewReader();
         stopMagnification("Returning to full frame for capture");
@@ -1342,7 +1350,13 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         if (code == ScalarInput.ISV_KEY_PLAY) {
             if (event.getRepeatCount() == 0) {
                 AppLog.write(this, "PLAY key: opening EyeFocus in-app photo review");
-                startActivity(new Intent(this, ImageReviewActivity.class));
+                Intent reviewIntent = new Intent(this, ImageReviewActivity.class);
+                if (lastCaptureEye != null) {
+                    reviewIntent.putExtra("eye_anchor_valid", true);
+                    reviewIntent.putExtra("eye_anchor_x", (lastCaptureEye.x + 1000) / 2000.0f);
+                    reviewIntent.putExtra("eye_anchor_y", (lastCaptureEye.y + 1000) / 2000.0f);
+                }
+                startActivity(reviewIntent);
             }
             return true;
         }
