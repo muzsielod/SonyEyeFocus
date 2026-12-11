@@ -27,9 +27,70 @@ import java.util.ArrayList;
 import java.util.List;
 
 public final class LiveViewActivity extends Activity implements SurfaceHolder.Callback {
-    private static final long EYE_LOSS_GRACE_MS = 6100L;
     private static final long SHARPNESS_SAMPLE_INTERVAL_MS = 180L;
     private static final float MIN_SHARPNESS_SCORE = 500.0f;
+
+    /** Per-eye sharpness history, updated from preview frames. */
+    private static final class SharpnessMeter {
+        volatile boolean available;
+        volatile boolean good;
+        volatile float score;
+        private float peak;
+        private int anchorX = Integer.MIN_VALUE;
+        private int anchorY = Integer.MIN_VALUE;
+        private int sharpFrames;
+        private int softFrames;
+        private long lastFrameAt;
+
+        synchronized void update(float value, Point anchor, long now) {
+            if (value < 0.0f || anchor == null) return;
+            if (anchorX == Integer.MIN_VALUE
+                    || Math.abs(anchor.x - anchorX) > 160
+                    || Math.abs(anchor.y - anchorY) > 160) {
+                peak = value;
+                anchorX = anchor.x;
+                anchorY = anchor.y;
+                sharpFrames = 0;
+                softFrames = 0;
+            } else {
+                peak = Math.max(value, peak * 0.996f);
+            }
+            score = value;
+            available = true;
+            lastFrameAt = now;
+            boolean candidate = value >= MIN_SHARPNESS_SCORE && value >= peak * 0.86f;
+            if (candidate) {
+                sharpFrames++;
+                softFrames = 0;
+                if (sharpFrames >= 2) good = true;
+            } else {
+                softFrames++;
+                sharpFrames = 0;
+                if (softFrames >= 2) good = false;
+            }
+        }
+
+        synchronized boolean expire(long now) {
+            if (available && lastFrameAt > 0 && now - lastFrameAt > 1400L) {
+                available = false;
+                good = false;
+                return true;
+            }
+            return false;
+        }
+
+        synchronized void reset() {
+            available = false;
+            good = false;
+            score = 0.0f;
+            peak = 0.0f;
+            anchorX = Integer.MIN_VALUE;
+            anchorY = Integer.MIN_VALUE;
+            sharpFrames = 0;
+            softFrames = 0;
+            lastFrameAt = 0L;
+        }
+    }
 
     private final Handler handler = new Handler();
 
@@ -62,22 +123,20 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private int previewWidth = 0;
     private int previewHeight = 0;
     private int previewFormat = -1;
-    private boolean previewUsesNv21;
+    private boolean previewLumaSupported;
+    private boolean previewCallbackSeen;
 
-    private Point leftEyePoint;
-    private Point rightEyePoint;
+    private volatile Point leftEyePoint;
+    private volatile Point rightEyePoint;
+    private volatile Point leftEyeForSharpness;
+    private volatile Point rightEyeForSharpness;
     private volatile Point sharpnessEye;
-    private volatile boolean sharpnessAvailable;
-    private volatile boolean sharpnessGood;
-    private volatile float sharpnessScore;
-    private float sharpnessPeak;
-    private int sharpFrames;
-    private int softFrames;
-    private int sharpnessAnchorX = Integer.MIN_VALUE;
-    private int sharpnessAnchorY = Integer.MIN_VALUE;
+    private final SharpnessMeter leftSharpness = new SharpnessMeter();
+    private final SharpnessMeter rightSharpness = new SharpnessMeter();
     private long lastSharpnessSampleAt;
-    private long lastSharpnessFrameAt;
     private long lastSharpnessUiAt;
+    private int eyeLossHoldSeconds = 3;
+    private String lastStatusMessage = "Opening Sony camera...";
 
     private long lastEyeSeenAt;
     private long lastMagnifierUpdateAt;
@@ -92,25 +151,29 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         public void run() {
             if (!resumed) return;
             long now = SystemClock.uptimeMillis();
-            if (lastEyeSeenAt > 0 && now - lastEyeSeenAt > EYE_LOSS_GRACE_MS) {
+            if (eyeLossHoldSeconds > 0 && lastEyeSeenAt > 0
+                    && now - lastEyeSeenAt > eyeLossHoldSeconds * 1000L) {
                 if (magnified && runtimeAutoEnabled && !manualOverride) {
-                    stopMagnification("Eye lost for 6 seconds - full frame");
+                    stopMagnification("Eye lost for " + eyeLossHoldSeconds + "s - full frame");
                 }
                 currentEye = null;
                 leftEyePoint = null;
                 rightEyePoint = null;
-                smoothedEye = null;
+                leftEyeForSharpness = null;
+                rightEyeForSharpness = null;
                 sharpnessEye = null;
-                sharpnessGood = false;
-                sharpnessAvailable = false;
+                leftSharpness.reset();
+                rightSharpness.reset();
+                smoothedEye = null;
                 lastEyeSeenAt = 0;
                 updateEyeOverlay();
+                updateStatus(lastStatusMessage);
             }
-            if (sharpnessAvailable && lastSharpnessFrameAt > 0
-                    && now - lastSharpnessFrameAt > 1400L) {
-                sharpnessAvailable = false;
-                sharpnessGood = false;
+            boolean focusExpired = leftSharpness.expire(now);
+            focusExpired = rightSharpness.expire(now) || focusExpired;
+            if (focusExpired) {
                 updateEyeOverlay();
+                updateStatus(lastStatusMessage);
             }
             handler.postDelayed(this, 300L);
         }
@@ -150,50 +213,41 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     private final Camera.PreviewCallback sharpnessPreviewCallback = new Camera.PreviewCallback() {
         public void onPreviewFrame(byte[] data, Camera source) {
-            if (!resumed || !previewStarted || !previewUsesNv21 || data == null
+            if (!resumed || !previewStarted || !previewLumaSupported || data == null
                     || previewWidth < 32 || previewHeight < 32) return;
             long now = SystemClock.uptimeMillis();
+            if (!previewCallbackSeen) {
+                previewCallbackSeen = true;
+                AppLog.write(LiveViewActivity.this, "First luminance preview callback received: "
+                        + data.length + " bytes; format=" + previewFormatName()
+                        + " size=" + previewWidth + "x" + previewHeight);
+            }
             if (now - lastSharpnessSampleAt < SHARPNESS_SAMPLE_INTERVAL_MS) return;
             lastSharpnessSampleAt = now;
 
-            Point eye = sharpnessEye;
-            if (eye == null) return;
-            float score = calculateSharpness(data, eye, magnified);
-            if (score < 0) return;
-
-            lastSharpnessFrameAt = now;
-            if (sharpnessAnchorX == Integer.MIN_VALUE
-                    || Math.abs(eye.x - sharpnessAnchorX) > 160
-                    || Math.abs(eye.y - sharpnessAnchorY) > 160) {
-                sharpnessPeak = score;
-                sharpnessAnchorX = eye.x;
-                sharpnessAnchorY = eye.y;
-                sharpFrames = 0;
-                softFrames = 0;
+            if (magnified) {
+                Point eye = sharpnessEye;
+                SharpnessMeter meter = selectedSharpnessMeter();
+                if (eye != null && meter != null) {
+                    meter.update(calculateSharpness(data, eye, true), eye, now);
+                }
             } else {
-                sharpnessPeak = Math.max(score, sharpnessPeak * 0.996f);
+                Point left = leftEyeForSharpness;
+                Point right = rightEyeForSharpness;
+                if (left != null) {
+                    leftSharpness.update(calculateSharpness(data, left, false), left, now);
+                }
+                if (right != null) {
+                    rightSharpness.update(calculateSharpness(data, right, false), right, now);
+                }
             }
 
-            sharpnessScore = score;
-            sharpnessAvailable = true;
-            boolean candidate = score >= MIN_SHARPNESS_SCORE
-                    && score >= sharpnessPeak * 0.86f;
-            boolean previous = sharpnessGood;
-            if (candidate) {
-                sharpFrames++;
-                softFrames = 0;
-                if (sharpFrames >= 2) sharpnessGood = true;
-            } else {
-                softFrames++;
-                sharpFrames = 0;
-                if (softFrames >= 2) sharpnessGood = false;
-            }
-
-            if (previous != sharpnessGood || now - lastSharpnessUiAt > 450L) {
+            if (now - lastSharpnessUiAt > 450L) {
                 lastSharpnessUiAt = now;
                 handler.post(new Runnable() {
                     public void run() {
                         updateEyeOverlay();
+                        updateStatus(lastStatusMessage);
                     }
                 });
             }
@@ -224,6 +278,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         magnificationChoice = EyeFocusSettings.magnificationChoice(this);
         eyeSelection = EyeFocusSettings.eyeSelection(this);
         sensitivity = EyeFocusSettings.sensitivity(this);
+        eyeLossHoldSeconds = EyeFocusSettings.eyeLossHoldSeconds(this);
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
@@ -302,12 +357,15 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 previewHeight = size.height;
             }
             previewFormat = parameters.getPreviewFormat();
-            previewUsesNv21 = previewFormat == ImageFormat.NV21;
+            previewLumaSupported = previewFormat == ImageFormat.NV21
+                    || previewFormat == ImageFormat.YV12 || previewFormat == ImageFormat.YUY2;
+            previewCallbackSeen = false;
             AppLog.write(this, "Camera opened. preview=" + previewWidth + "x" + previewHeight
-                    + " format=" + previewFormat + " nv21Sharpness=" + previewUsesNv21
-                    + " focusMode=" + parameters.getFocusMode());
-            if (!previewUsesNv21) {
-                AppLog.write(this, "Focus sharpness overlay unavailable: this preview format is not NV21");
+                    + " format=" + previewFormatName() + " lumaSharpness=" + previewLumaSupported
+                    + " focusMode=" + parameters.getFocusMode()
+                    + " eyeLossHold=" + EyeFocusSettings.eyeLossHoldLabel(eyeLossHoldSeconds));
+            if (!previewLumaSupported) {
+                AppLog.write(this, "Focus sharpness unavailable: unsupported preview pixel format " + previewFormat);
             }
 
             setupMagnifier();
@@ -388,14 +446,14 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         try {
             normalCamera.setPreviewDisplay(surfaceHolder);
             try {
-                normalCamera.setPreviewCallback(previewUsesNv21 ? sharpnessPreviewCallback : null);
+                normalCamera.setPreviewCallback(previewLumaSupported ? sharpnessPreviewCallback : null);
             } catch (Throwable callbackError) {
-                previewUsesNv21 = false;
+                previewLumaSupported = false;
                 AppLog.write(this, "Preview sharpness callback unavailable: " + callbackError);
             }
             normalCamera.startPreview();
             previewStarted = true;
-            AppLog.write(this, "Native preview started; sharpnessCallback=" + previewUsesNv21);
+            AppLog.write(this, "Native preview started; sharpnessCallback=" + previewLumaSupported);
             try {
                 cameraEx.startFaceDetection(5);
                 faceDetectionStarted = true;
@@ -437,6 +495,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
         leftEyePoint = normalizePoint(best.leftEye);
         rightEyePoint = normalizePoint(best.rightEye);
+        leftEyeForSharpness = copyPoint(leftEyePoint);
+        rightEyeForSharpness = copyPoint(rightEyePoint);
         Point eye = selectEye(best);
         if (eye == null) {
             updateEyeOverlay();
@@ -718,7 +778,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 public void run() {
                     if (!resumed || normalCamera == null) return;
                     try {
-                        normalCamera.setPreviewCallback(previewUsesNv21 ? sharpnessPreviewCallback : null);
+                        normalCamera.setPreviewCallback(previewLumaSupported ? sharpnessPreviewCallback : null);
                         normalCamera.startPreview();
                         previewStarted = true;
                         cameraEx.startFaceDetection(5);
@@ -738,7 +798,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             AppLog.write(this, "Capture request failed: " + error);
             updateStatus("Capture failed: " + error.getClass().getSimpleName());
             try {
-                normalCamera.setPreviewCallback(previewUsesNv21 ? sharpnessPreviewCallback : null);
+                normalCamera.setPreviewCallback(previewLumaSupported ? sharpnessPreviewCallback : null);
                 normalCamera.startPreview();
                 previewStarted = true;
             } catch (Throwable ignored) {}
@@ -782,22 +842,65 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         currentEye = null;
         leftEyePoint = rightEyePoint = null;
         sharpnessEye = null;
-        sharpnessAvailable = false;
-        sharpnessGood = false;
+        leftSharpness.reset();
+        rightSharpness.reset();
         updateEyeOverlay();
+    }
+
+    private static Point copyPoint(Point point) {
+        return point == null ? null : new Point(point.x, point.y);
+    }
+
+    private SharpnessMeter selectedSharpnessMeter() {
+        Point selected = currentEye;
+        if (leftEyePoint == null) return rightEyePoint == null ? null : rightSharpness;
+        if (rightEyePoint == null) return leftSharpness;
+        if (selected == null) return leftSharpness;
+        long leftDx = (long) selected.x - leftEyePoint.x;
+        long leftDy = (long) selected.y - leftEyePoint.y;
+        long rightDx = (long) selected.x - rightEyePoint.x;
+        long rightDy = (long) selected.y - rightEyePoint.y;
+        return leftDx * leftDx + leftDy * leftDy <= rightDx * rightDx + rightDy * rightDy
+                ? leftSharpness : rightSharpness;
     }
 
     private void updateEyeOverlay() {
         if (eyeOverlay != null) {
+            SharpnessMeter selected = selectedSharpnessMeter();
             eyeOverlay.setTargets(leftEyePoint, rightEyePoint, currentEye, magnified,
-                    manualOverride, sharpnessAvailable, sharpnessGood, sharpnessScore);
+                    manualOverride,
+                    leftSharpness.available, leftSharpness.good, leftSharpness.score,
+                    rightSharpness.available, rightSharpness.good, rightSharpness.score,
+                    selected != null && selected.available,
+                    selected != null && selected.good,
+                    selected == null ? 0.0f : selected.score);
         }
     }
 
-    private float calculateSharpness(byte[] frame, Point eye, boolean zoomed) {
+    private String previewFormatName() {
+        if (previewFormat == ImageFormat.NV21) return "NV21";
+        if (previewFormat == ImageFormat.YV12) return "YV12";
+        if (previewFormat == ImageFormat.YUY2) return "YUY2";
+        return "format-" + previewFormat;
+    }
+
+    private int calculateSharpness(byte[] frame, Point eye, boolean zoomed) {
         int width = previewWidth;
         int height = previewHeight;
-        if (width < 32 || height < 32 || frame == null || frame.length < width * height) return -1.0f;
+        if (width < 32 || height < 32 || frame == null || eye == null) return -1;
+
+        int pixelStride = previewFormat == ImageFormat.YUY2 ? 2 : 1;
+        int rowStride;
+        if (previewFormat == ImageFormat.YV12) {
+            rowStride = (width + 15) & ~15;
+        } else if (previewFormat == ImageFormat.YUY2) {
+            rowStride = width * 2;
+        } else if (previewFormat == ImageFormat.NV21) {
+            rowStride = width;
+        } else {
+            return -1;
+        }
+        if (frame.length < rowStride * height) return -1;
 
         int centerX = zoomed ? width / 2
                 : (int) (((long) (eye.x + 1000) * width) / 2000L);
@@ -806,8 +909,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         centerX = EyeFocusSettings.clamp(centerX, 2, width - 3);
         centerY = EyeFocusSettings.clamp(centerY, 2, height - 3);
 
-        int radiusX = Math.max(14, Math.min(26, width / 18));
-        int radiusY = Math.max(14, Math.min(26, height / 18));
+        int radiusX = Math.max(10, Math.min(22, width / 22));
+        int radiusY = Math.max(10, Math.min(22, height / 22));
         int left = Math.max(1, centerX - radiusX);
         int right = Math.min(width - 2, centerX + radiusX);
         int top = Math.max(1, centerY - radiusY);
@@ -816,27 +919,39 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         long energy = 0L;
         int count = 0;
         for (int y = top + 1; y < bottom - 1; y += 2) {
-            int row = y * width;
+            int row = y * rowStride;
             for (int x = left + 1; x < right - 1; x += 2) {
-                int index = row + x;
-                int gx = (frame[index + 1] & 0xff) - (frame[index - 1] & 0xff);
-                int gy = (frame[index + width] & 0xff) - (frame[index - width] & 0xff);
-                // Tenengrad energy: higher local gradients generally indicate finer detail.
+                int index = row + x * pixelStride;
+                int gx = (frame[index + pixelStride] & 0xff)
+                        - (frame[index - pixelStride] & 0xff);
+                int gy = (frame[index + rowStride] & 0xff)
+                        - (frame[index - rowStride] & 0xff);
                 energy += (long) gx * gx + (long) gy * gy;
                 count++;
             }
         }
-        return count == 0 ? -1.0f : ((float) energy / (float) count);
+        return count == 0 ? -1 : (int) (energy / count);
+    }
+
+    private static String scoreText(SharpnessMeter meter) {
+        return meter != null && meter.available ? String.valueOf((int) meter.score) : "--";
     }
 
     private void updateStatus(String message) {
-        String sharpnessLabel = !sharpnessAvailable ? "FOCUS ASSIST: TRACKING ONLY"
-                : (sharpnessGood ? "FOCUS ASSIST: SHARP ESTIMATE" : "FOCUS ASSIST: ADJUST");
-        final String text = message + "\n" + sharpnessLabel
-                + "   |   FN: AUTO   ENTER: manual/resume   ARROWS: move   SHUTTER: capture   DELETE: menu";
-        if (statusView != null) {
-            statusView.setText(text);
+        lastStatusMessage = message;
+        SharpnessMeter selected = selectedSharpnessMeter();
+        String focusText;
+        if (magnified && selected != null) {
+            focusText = "FOCUS " + scoreText(selected)
+                    + (selected.available ? (selected.good ? " SHARP" : " ADJUST") : " TRACKING");
+        } else {
+            focusText = "L " + scoreText(leftSharpness) + "  R " + scoreText(rightSharpness);
         }
+        String holdText = eyeLossHoldSeconds == 0 ? "HOLD: UNTIL SHUTTER"
+                : "HOLD: " + eyeLossHoldSeconds + "s";
+        final String text = message + "\n" + focusText + "  " + holdText
+                + "  |  FN: AUTO  ENTER: manual/resume  ARROWS: move  SHUTTER: capture";
+        if (statusView != null) statusView.setText(text);
     }
 
     private static String formatFactor(int ratio) {

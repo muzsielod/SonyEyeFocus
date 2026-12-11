@@ -9,6 +9,7 @@ final class EyeFocusSettings {
     static final String MAG_CHOICE = "magnification_choice";
     static final String EYE = "eye_selection";
     static final String SENSITIVITY = "tracking_sensitivity";
+    static final String EYE_LOSS_HOLD = "eye_loss_hold_seconds";
 
     static final int EYE_AUTO = 0;
     static final int EYE_LEFT = 1;
@@ -45,6 +46,12 @@ final class EyeFocusSettings {
         return clamp(prefs(context).getInt(SENSITIVITY, SENS_MEDIUM), SENS_LOW, SENS_HIGH);
     }
 
+    /** 0 means hold the last magnified position until the shutter is pressed. */
+    static int eyeLossHoldSeconds(Context context) {
+        int value = prefs(context).getInt(EYE_LOSS_HOLD, 3);
+        return value == 0 || value == 3 || value == 4 || value == 5 ? value : 3;
+    }
+
     static void setAutoMagnification(Context context, boolean value) {
         prefs(context).edit().putBoolean(AUTO_MAG, value).commit();
     }
@@ -61,6 +68,11 @@ final class EyeFocusSettings {
         prefs(context).edit().putInt(SENSITIVITY, clamp(value, SENS_LOW, SENS_HIGH)).commit();
     }
 
+    static void setEyeLossHoldSeconds(Context context, int value) {
+        if (value != 0 && value != 3 && value != 4 && value != 5) value = 3;
+        prefs(context).edit().putInt(EYE_LOSS_HOLD, value).commit();
+    }
+
     static String eyeLabel(int value) {
         if (value == EYE_LEFT) return "SUBJECT LEFT";
         if (value == EYE_RIGHT) return "SUBJECT RIGHT";
@@ -71,6 +83,10 @@ final class EyeFocusSettings {
         if (value == SENS_LOW) return "LOW";
         if (value == SENS_HIGH) return "HIGH";
         return "MEDIUM";
+    }
+
+    static String eyeLossHoldLabel(int seconds) {
+        return seconds == 0 ? "UNLIMITED (UNTIL SHUTTER)" : seconds + "s";
     }
 
     static String magnificationLabel(int value) {

@@ -45,6 +45,7 @@ The GitHub Actions workflow uses a dedicated clean SDK directory containing only
 - DELETE: exit the app
 - **Long-press DELETE: open the built-in diagnostic screen**
 - Magnification options: 2.0x, 4.0x, 5.9x and MAX (highest ratio reported by the camera)
+- Eye-loss hold: 3 seconds (default), 4 seconds, 5 seconds, or Unlimited (keep the last magnified position until shutter)
 
 ### Live View
 
@@ -55,7 +56,7 @@ The GitHub Actions workflow uses a dedicated clean SDK directory containing only
 - Full shutter: return to the full frame and request a normal camera capture
 - DELETE: return to the menu
 
-The overlay draws markers around the detected eye positions. Its green state is a local preview-detail (Tenengrad) estimate, not a Sony AF-lock confirmation; yellow means the eye is detected but the local sharpness estimate has not crossed its threshold. Sharpness estimation currently uses NV21 preview data only. The app preserves a detected eye for about 6.1 seconds after the last valid eye callback before returning from automatic magnification.
+The overlay draws compact markers around both detected eyes and displays an independent luminance-detail score for each eye when the camera supplies a supported preview format (NV21, YV12, or YUY2). Green is a local preview-detail (Tenengrad) estimate, not Sony AF-lock confirmation; amber means the eye is detected but the sharpness score has not crossed its threshold. In magnified view, the selected eye is scored at the centre of the preview. The configurable eye-loss hold defaults to 3 seconds; 4 seconds, 5 seconds, and Unlimited are also available. Unlimited keeps the last magnified position until the shutter is pressed.
 
 The diagnostic screen opens the native camera preview, reports supported face-detection modes and native magnification levels, logs face/eye coordinates, and lets ENTER test the camera's native magnifier. Logs are written to `/SonyEyeFocus/diagnostics.txt` on the memory card when external storage is available.
 

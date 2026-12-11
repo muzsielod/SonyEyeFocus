@@ -20,7 +20,7 @@ public final class MainActivity extends Activity {
     private static final long DELETE_LONG_PRESS_MS = 850L;
 
     private final Handler handler = new Handler();
-    private final TextView[] rows = new TextView[6];
+    private final TextView[] rows = new TextView[7];
     private LinearLayout menu;
     private TextView footer;
     private int selected;
@@ -74,6 +74,7 @@ public final class MainActivity extends Activity {
                 "MAGNIFICATION LEVEL",
                 "EYE SELECTION",
                 "TRACKING SENSITIVITY",
+                "EYE-LOSS HOLD TIME",
                 "EXIT"
         };
         for (int i = 0; i < labels.length; i++) {
@@ -107,6 +108,8 @@ public final class MainActivity extends Activity {
                     EyeFocusSettings.eyeSelection(this));
             if (i == 4) value = "   " + EyeFocusSettings.sensitivityLabel(
                     EyeFocusSettings.sensitivity(this));
+            if (i == 5) value = "   " + EyeFocusSettings.eyeLossHoldLabel(
+                    EyeFocusSettings.eyeLossHoldSeconds(this));
             String label;
             switch (i) {
                 case 0: label = "START LIVE VIEW"; break;
@@ -114,6 +117,7 @@ public final class MainActivity extends Activity {
                 case 2: label = "MAGNIFICATION LEVEL" + value; break;
                 case 3: label = "EYE SELECTION" + value; break;
                 case 4: label = "TRACKING SENSITIVITY" + value; break;
+                case 5: label = "EYE-LOSS HOLD TIME" + value; break;
                 default: label = "EXIT"; break;
             }
             rows[i].setText((i == selected ? "▶  " : "   ") + label);
@@ -134,6 +138,15 @@ public final class MainActivity extends Activity {
         } else if (selected == 4) {
             EyeFocusSettings.setSensitivity(this,
                     (EyeFocusSettings.sensitivity(this) + direction + 3) % 3);
+        } else if (selected == 5) {
+            int[] holds = new int[] { 3, 4, 5, 0 };
+            int current = EyeFocusSettings.eyeLossHoldSeconds(this);
+            int index = 0;
+            for (int i = 0; i < holds.length; i++) {
+                if (holds[i] == current) index = i;
+            }
+            EyeFocusSettings.setEyeLossHoldSeconds(this,
+                    holds[(index + direction + holds.length) % holds.length]);
         }
         renderMenu();
     }
@@ -141,7 +154,7 @@ public final class MainActivity extends Activity {
     private void activateSelected() {
         if (selected == 0) {
             startActivity(new Intent(this, LiveViewActivity.class));
-        } else if (selected == 1 || selected == 2 || selected == 3 || selected == 4) {
+        } else if (selected == 1 || selected == 2 || selected == 3 || selected == 4 || selected == 5) {
             changeSelected(1);
         } else {
             finish();
