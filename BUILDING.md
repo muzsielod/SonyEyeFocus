@@ -9,17 +9,17 @@
 - Java source/target compatibility: 1.6
 - Sony camera API compile stubs: OpenMemories Framework
 
-## Build with Android SDK
+The build uses Android Gradle Plugin 3.2.1 and Gradle 4.6. This is a newer host-side build toolchain than the original PMCA demo projects; it does not raise the app's minimum/target SDK or change its Java source compatibility.
 
-The project uses the legacy Android Gradle Plugin 2.2.3 because the target camera runs an Android 2.3-era application environment.
+## Build with Android SDK
 
 Required developer components:
 
-- JDK 8
-- Gradle 2.14.1
+- JDK 8 for Gradle/Android Gradle Plugin
+- Gradle 4.6
 - Android SDK platform 25
-- Android Build Tools 25.0.2
-- Internet access to JitPack for the OpenMemories Sony API stubs
+- Android SDK Build Tools 28.0.3
+- Internet access to Google Maven and JitPack for the OpenMemories Sony API stubs
 
 Build:
 
@@ -30,7 +30,7 @@ gradle assembleDebug
 The debug APK is written to:
 
 ```
-app/build/outputs/apk/app-debug.apk
+app/build/outputs/apk/debug/app-debug.apk
 ```
 
 A GitHub Actions workflow builds the prototype on pushes to `prototype/**` and publishes the debug APK as a workflow artifact.
