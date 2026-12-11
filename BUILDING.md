@@ -5,6 +5,7 @@
 - Sony α7 ILCE-7 (original model), firmware 3.20
 - PlayMemories Camera Apps runtime
 - Minimum and target Android API: 10
+- Compile SDK: Android 25
 - Java source/target compatibility: 1.6
 - Sony camera API compile stubs: OpenMemories Framework
 
@@ -18,7 +19,6 @@ Required developer components:
 - Gradle 2.14.1
 - Android SDK platform 25
 - Android Build Tools 25.0.2
-- Android SDK platform 10
 - Internet access to JitPack for the OpenMemories Sony API stubs
 
 Build:
@@ -32,6 +32,8 @@ The debug APK is written to:
 ```
 app/build/outputs/apk/app-debug.apk
 ```
+
+A GitHub Actions workflow builds the prototype on pushes to `prototype/**` and publishes the debug APK as a workflow artifact.
 
 ## Install on the camera
 
