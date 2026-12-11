@@ -1328,22 +1328,45 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         return code == ScalarInput.ISV_KEY_DELETE || code == ScalarInput.ISV_KEY_SK2;
     }
 
+    private int lastEventKeyCode;
+    private int lastEventScanCode;
+
+    private void openPhotoReview() {
+        AppLog.write(this, "Opening EyeFocus photo review; keyCode="
+                + lastEventKeyCode + " scanCode=" + lastEventScanCode);
+        Intent reviewIntent = new Intent(this, ImageReviewActivity.class);
+        if (lastCaptureEye != null) {
+            reviewIntent.putExtra("eye_anchor_valid", true);
+            reviewIntent.putExtra("eye_anchor_x", (lastCaptureEye.x + 1000) / 2000.0f);
+            reviewIntent.putExtra("eye_anchor_y", (lastCaptureEye.y + 1000) / 2000.0f);
+        }
+        startActivity(reviewIntent);
+    }
+
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        if (event.getAction() == KeyEvent.ACTION_DOWN
-                && isKey(event, ScalarInput.ISV_KEY_PLAY, -1)) {
-            if (event.getRepeatCount() == 0) {
-                AppLog.write(this, "PLAY intercepted before camera playback UI; keyCode="
-                        + event.getKeyCode() + " scanCode=" + event.getScanCode());
-                Intent reviewIntent = new Intent(this, ImageReviewActivity.class);
-                if (lastCaptureEye != null) {
-                    reviewIntent.putExtra(\"eye_anchor_valid\", true);
-                    reviewIntent.putExtra(\"eye_anchor_x\", (lastCaptureEye.x + 1000) / 2000.0f);
-                    reviewIntent.putExtra(\"eye_anchor_y\", (lastCaptureEye.y + 1000) / 2000.0f);
-                }
-                startActivity(reviewIntent);
+        if (event.getAction() == KeyEvent.ACTION_DOWN) {
+            lastEventKeyCode = event.getKeyCode();
+            lastEventScanCode = event.getScanCode();
+            if (isKey(event, ScalarInput.ISV_KEY_PLAY, -1)) {
+                if (event.getRepeatCount() == 0) openPhotoReview();
+                return true;
             }
-            return true;
+            if (isKey(event, ScalarInput.ISV_KEY_MENU, KeyEvent.KEYCODE_MENU)
+                    || isKey(event, ScalarInput.ISV_KEY_SK1, -1)
+                    || isKey(event, ScalarInput.ISV_KEY_DELETE, -1)
+                    || isKey(event, ScalarInput.ISV_KEY_SK2, -1)
+                    || isKey(event, ScalarInput.ISV_KEY_S1_1, -1)
+                    || isKey(event, ScalarInput.ISV_KEY_S2, -1)
+                    || isKey(event, ScalarInput.ISV_KEY_FN, -1)
+                    || isKey(event, ScalarInput.ISV_KEY_ENTER, KeyEvent.KEYCODE_ENTER)
+                    || isKey(event, ScalarInput.ISV_KEY_LEFT, KeyEvent.KEYCODE_DPAD_LEFT)
+                    || isKey(event, ScalarInput.ISV_KEY_RIGHT, KeyEvent.KEYCODE_DPAD_RIGHT)
+                    || isKey(event, ScalarInput.ISV_KEY_UP, KeyEvent.KEYCODE_DPAD_UP)
+                    || isKey(event, ScalarInput.ISV_KEY_DOWN, KeyEvent.KEYCODE_DPAD_DOWN)
+                    || event.getKeyCode() == KeyEvent.KEYCODE_DPAD_CENTER) {
+                return onKeyDown(event.getKeyCode(), event);
+            }
         }
         return super.dispatchKeyEvent(event);
     }
@@ -1373,40 +1396,41 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             return super.onKeyDown(keyCode, event);
         }
         if (cameraMenuOpen) return super.onKeyDown(keyCode, event);
-        if (isDelete(code)) {
+        if (isKey(event, ScalarInput.ISV_KEY_DELETE, -1)
+                || isKey(event, ScalarInput.ISV_KEY_SK2, -1)) {
             if (event.getRepeatCount() == 0) finish();
             return true;
         }
-        if (code == ScalarInput.ISV_KEY_S1_1) {
+        if (isKey(event, ScalarInput.ISV_KEY_S1_1, -1)) {
             // Do not invoke autofocus: EyeFocus is deliberately a manual-focus assistant.
             return true;
         }
-        if (code == ScalarInput.ISV_KEY_S2) {
+        if (isKey(event, ScalarInput.ISV_KEY_S2, -1)) {
             if (event.getRepeatCount() == 0) capture();
             return true;
         }
-        if (code == ScalarInput.ISV_KEY_FN) {
+        if (isKey(event, ScalarInput.ISV_KEY_FN, -1)) {
             if (event.getRepeatCount() == 0) toggleAuto();
             return true;
         }
-        if (code == ScalarInput.ISV_KEY_ENTER || keyCode == KeyEvent.KEYCODE_ENTER
+        if (isKey(event, ScalarInput.ISV_KEY_ENTER, KeyEvent.KEYCODE_ENTER)
                 || keyCode == KeyEvent.KEYCODE_DPAD_CENTER) {
             if (event.getRepeatCount() == 0) toggleEnterAction();
             return true;
         }
-        if (code == ScalarInput.ISV_KEY_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+        if (isKey(event, ScalarInput.ISV_KEY_LEFT, KeyEvent.KEYCODE_DPAD_LEFT)) {
             if (event.getRepeatCount() == 0) moveMagnifier(-1, 0);
             return true;
         }
-        if (code == ScalarInput.ISV_KEY_RIGHT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+        if (isKey(event, ScalarInput.ISV_KEY_RIGHT, KeyEvent.KEYCODE_DPAD_RIGHT)) {
             if (event.getRepeatCount() == 0) moveMagnifier(1, 0);
             return true;
         }
-        if (code == ScalarInput.ISV_KEY_UP || keyCode == KeyEvent.KEYCODE_DPAD_UP) {
+        if (isKey(event, ScalarInput.ISV_KEY_UP, KeyEvent.KEYCODE_DPAD_UP)) {
             if (event.getRepeatCount() == 0) moveMagnifier(0, -1);
             return true;
         }
-        if (code == ScalarInput.ISV_KEY_DOWN || keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+        if (isKey(event, ScalarInput.ISV_KEY_DOWN, KeyEvent.KEYCODE_DPAD_DOWN)) {
             if (event.getRepeatCount() == 0) moveMagnifier(0, 1);
             return true;
         }

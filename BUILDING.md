@@ -76,3 +76,8 @@ The diagnostic screen is part of the application. No separate diagnostic APK is 
 ## Key dispatch note (0.7.0)
 
 Directional, ENTER, DELETE and PLAY handling is now performed before the focused child view hierarchy can consume the event. Scalar key codes are compared against both the scan-code and key-code fields because the original Scalar runtime may populate either one. Menu rows remain non-focusable; scrolling only moves the visible selection window. The actual physical key codes delivered by the ILCE-7 are included in the live-view log when PLAY is caught.
+
+
+### 0.7.1 key handling
+
+The main menu has a dedicated PHOTO REVIEW entry, and the camera PLAY button opens the same in-app review from both the main menu and Live View. Camera key events are intercepted at Activity dispatch before child views or Sony's playback UI. Menu rows remain non-focusable, and scrolling only moves the visible selection window. Scalar input codes are matched in both event scan-code and key-code fields.

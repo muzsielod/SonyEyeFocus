@@ -20,7 +20,7 @@ public final class MainActivity extends Activity {
     private static final long DELETE_LONG_PRESS_MS = 850L;
 
     private final Handler handler = new Handler();
-    private final TextView[] rows = new TextView[7];
+    private final TextView[] rows = new TextView[8];
     private LinearLayout menu;
     private ScrollView menuScroll;
     private TextView footer;
@@ -70,6 +70,8 @@ public final class MainActivity extends Activity {
         scroll.setFillViewport(true);
         scroll.setFocusable(false);
         scroll.setFocusableInTouchMode(false);
+        scroll.setFocusable(false);
+        scroll.setFocusableInTouchMode(false);
         menuScroll = scroll;
         menu = new LinearLayout(this);
         menu.setOrientation(LinearLayout.VERTICAL);
@@ -80,6 +82,7 @@ public final class MainActivity extends Activity {
                 "EYE SELECTION",
                 "TRACKING SENSITIVITY",
                 "EYE-LOSS HOLD TIME",
+                "PHOTO REVIEW",
                 "EXIT"
         };
         for (int i = 0; i < labels.length; i++) {
@@ -123,6 +126,7 @@ public final class MainActivity extends Activity {
                 case 3: label = "EYE SELECTION" + value; break;
                 case 4: label = "TRACKING SENSITIVITY" + value; break;
                 case 5: label = "EYE-LOSS HOLD TIME" + value; break;
+                case 6: label = "PHOTO REVIEW"; break;
                 default: label = "EXIT"; break;
             }
             rows[i].setText((i == selected ? "▶  " : "   ") + label);
@@ -180,11 +184,18 @@ public final class MainActivity extends Activity {
     private void activateSelected() {
         if (selected == 0) {
             startActivity(new Intent(this, LiveViewActivity.class));
-        } else if (selected == 1 || selected == 2 || selected == 3 || selected == 4 || selected == 5) {
+        } else if (selected >= 1 && selected <= 5) {
             changeSelected(1);
+        } else if (selected == 6) {
+            openPhotoReview();
         } else {
             finish();
         }
+    }
+
+    private void openPhotoReview() {
+        AppLog.write(this, "Opening EyeFocus photo review from main menu");
+        startActivity(new Intent(this, ImageReviewActivity.class));
     }
 
     private static int scan(KeyEvent event) {
@@ -225,6 +236,7 @@ public final class MainActivity extends Activity {
                     || isKey(event, ScalarInput.ISV_KEY_LEFT, KeyEvent.KEYCODE_DPAD_LEFT)
                     || isKey(event, ScalarInput.ISV_KEY_RIGHT, KeyEvent.KEYCODE_DPAD_RIGHT)
                     || isKey(event, ScalarInput.ISV_KEY_ENTER, KeyEvent.KEYCODE_ENTER)
+                    || isKey(event, ScalarInput.ISV_KEY_PLAY, -1)
                     || event.getKeyCode() == KeyEvent.KEYCODE_DPAD_CENTER) {
                 return onKeyDown(event.getKeyCode(), event);
             }
@@ -236,6 +248,10 @@ public final class MainActivity extends Activity {
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (isKey(event, ScalarInput.ISV_KEY_PLAY, -1)) {
+            if (event.getRepeatCount() == 0) openPhotoReview();
+            return true;
+        }
         if (isDelete(event)) {
             if (!deleteIsDown && event.getRepeatCount() == 0) {
                 deleteIsDown = true;

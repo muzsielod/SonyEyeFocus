@@ -381,6 +381,23 @@ public final class ImageReviewActivity extends Activity {
     }
 
     @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getAction() == KeyEvent.ACTION_DOWN
+                && (isAfMf(event)
+                || isKey(event, ScalarInput.ISV_KEY_CUSTOM2, -1)
+                || isKey(event, ScalarInput.ISV_KEY_DELETE, -1)
+                || isKey(event, ScalarInput.ISV_KEY_SK2, -1)
+                || isKey(event, ScalarInput.ISV_KEY_PLAY, -1)
+                || isKey(event, ScalarInput.ISV_KEY_MENU, KeyEvent.KEYCODE_MENU)
+                || isKey(event, ScalarInput.ISV_KEY_LEFT, KeyEvent.KEYCODE_DPAD_LEFT)
+                || isKey(event, ScalarInput.ISV_KEY_RIGHT, KeyEvent.KEYCODE_DPAD_RIGHT)
+                || event.getKeyCode() == KeyEvent.KEYCODE_BACK)) {
+            return onKeyDown(event.getKeyCode(), event);
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         if (isAfMf(event)) {
             if (event.getRepeatCount() == 0) zoomIn();
