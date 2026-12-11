@@ -588,9 +588,12 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             memories = cameraSequence.getPreviewSequenceFrames(1);
             if (memories == null || memories.length == 0 || memories[0] == null) {
                 previewSequenceEmptyFrames++;
-                if (previewSequenceEmptyFrames == 1 || previewSequenceEmptyFrames % 10 == 0) {
+                if (previewSequenceEmptyFrames == 1 || previewSequenceEmptyFrames % 5 == 0) {
                     AppLog.write(this, "CameraSequence returned no frame; empty count="
                             + previewSequenceEmptyFrames);
+                }
+                if (previewSequenceEmptyFrames >= 20) {
+                    throw new IllegalStateException("CameraSequence produced no preview frames");
                 }
             } else if (!(memories[0] instanceof DeviceBuffer)) {
                 throw new IllegalStateException("Preview memory is not a DeviceBuffer: "
@@ -613,8 +616,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 if (size >= 4 && (jpeg[0] & 0xff) == 0xff && (jpeg[1] & 0xff) == 0xd8) {
                     Bitmap bitmap = BitmapFactory.decodeByteArray(jpeg, 0, size);
                     if (bitmap != null) {
+                        boolean firstFrame = !previewSequenceFrameSeen;
                         previewSequenceFrameSeen = true;
-                        processSonyPreviewBitmap(bitmap);
+                        processSonyPreviewBitmap(bitmap, firstFrame);
                         bitmap.recycle();
                         previewSequenceErrors = 0;
                     } else {
@@ -657,7 +661,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         }
     }
 
-    private void processSonyPreviewBitmap(Bitmap bitmap) {
+    private void processSonyPreviewBitmap(Bitmap bitmap, boolean firstFrame) {
         long now = SystemClock.uptimeMillis();
         Point left = copyPoint(leftEyeForSharpness);
         Point right = copyPoint(rightEyeForSharpness);
@@ -674,7 +678,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             transitioned = transitioned || before != rightSharpness.good;
         }
 
-        if (!previewSequenceFrameSeen || transitioned) {
+        if (firstFrame || transitioned) {
             AppLog.write(this, "CameraSequence sharpness frame "
                     + bitmap.getWidth() + "x" + bitmap.getHeight()
                     + " left=" + scoreText(leftSharpness) + (leftSharpness.good ? "/GREEN" : "/AMBER")
@@ -1047,6 +1051,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 public void run() {
                     if (!resumed || normalCamera == null) return;
                     try {
+                        normalCamera.setPreviewCallback(previewLumaSupported ? sharpnessPreviewCallback : null);
                         normalCamera.startPreview();
                         previewStarted = true;
                         cameraEx.startFaceDetection(5);
@@ -1069,6 +1074,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             AppLog.write(this, "Capture request failed: " + error);
             updateStatus("Capture failed: " + error.getClass().getSimpleName());
             try {
+                normalCamera.setPreviewCallback(previewLumaSupported ? sharpnessPreviewCallback : null);
                 normalCamera.startPreview();
                 previewStarted = true;
                 if (previewLumaSupported) handler.postDelayed(previewSequenceFallback, 1600L);
@@ -1151,6 +1157,56 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     selected != null && selected.good,
                     selected == null ? 0.0f : selected.score);
         }
+    }
+
+    private String previewFormatName() {
+        if (previewFormat == ImageFormat.NV21) return "NV21";
+        if (previewFormat == ImageFormat.YV12) return "YV12";
+        if (previewFormat == ImageFormat.YUY2) return "YUY2";
+        return "format-" + previewFormat;
+    }
+
+    /** Android callback fallback; CameraSequence is preferred on bodies that omit this callback. */
+    private int calculateSharpness(byte[] frame, Point eye, boolean zoomed) {
+        int width = previewWidth;
+        int height = previewHeight;
+        if (width < 32 || height < 32 || frame == null || eye == null) return -1;
+
+        int pixelStride = previewFormat == ImageFormat.YUY2 ? 2 : 1;
+        int rowStride;
+        if (previewFormat == ImageFormat.YV12) rowStride = (width + 15) & ~15;
+        else if (previewFormat == ImageFormat.YUY2) rowStride = width * 2;
+        else if (previewFormat == ImageFormat.NV21) rowStride = width;
+        else return -1;
+        if (frame.length < rowStride * height) return -1;
+
+        int centerX = zoomed ? width / 2
+                : (int) (((long) (eye.x + 1000) * width) / 2000L);
+        int centerY = zoomed ? height / 2
+                : (int) (((long) (eye.y + 1000) * height) / 2000L);
+        centerX = EyeFocusSettings.clamp(centerX, 2, width - 3);
+        centerY = EyeFocusSettings.clamp(centerY, 2, height - 3);
+        int radiusX = Math.max(8, Math.min(18, width / 35));
+        int radiusY = Math.max(8, Math.min(18, height / 35));
+        int left = Math.max(1, centerX - radiusX);
+        int right = Math.min(width - 2, centerX + radiusX);
+        int top = Math.max(1, centerY - radiusY);
+        int bottom = Math.min(height - 2, centerY + radiusY);
+        long energy = 0L;
+        int count = 0;
+        for (int y = top + 1; y < bottom - 1; y += 2) {
+            int row = y * rowStride;
+            for (int x = left + 1; x < right - 1; x += 2) {
+                int index = row + x * pixelStride;
+                int gx = (frame[index + pixelStride] & 0xff)
+                        - (frame[index - pixelStride] & 0xff);
+                int gy = (frame[index + rowStride] & 0xff)
+                        - (frame[index - rowStride] & 0xff);
+                energy += (long) gx * gx + (long) gy * gy;
+                count++;
+            }
+        }
+        return count == 0 ? -1 : (int) (energy / count);
     }
 
     private static int luminance(int color) {
