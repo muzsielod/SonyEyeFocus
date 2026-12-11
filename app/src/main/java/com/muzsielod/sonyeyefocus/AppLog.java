@@ -1,0 +1,77 @@
+package com.muzsielod.sonyeyefocus;
+
+import android.content.Context;
+import android.os.Environment;
+import android.util.Log;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
+
+final class AppLog {
+    private static final String TAG = "SonyEyeFocus";
+    private static final String DIRECTORY = "SonyEyeFocus";
+    private static final String FILE_NAME = "diagnostics.txt";
+
+    private AppLog() {}
+
+    static synchronized void write(Context context, String message) {
+        String line = System.currentTimeMillis() + " " + message;
+        Log.i(TAG, message);
+        File file = getFile();
+        if (file == null) return;
+        OutputStreamWriter writer = null;
+        try {
+            File parent = file.getParentFile();
+            if (parent != null && !parent.exists()) parent.mkdirs();
+            writer = new OutputStreamWriter(new FileOutputStream(file, true), "UTF-8");
+            writer.write(line);
+            writer.write("\n");
+            writer.flush();
+        } catch (Exception error) {
+            Log.w(TAG, "Cannot write diagnostic log", error);
+        } finally {
+            if (writer != null) {
+                try { writer.close(); } catch (Exception ignored) {}
+            }
+        }
+    }
+
+    static synchronized String readAll() {
+        File file = getFile();
+        if (file == null || !file.exists()) return "No diagnostic log has been created yet.";
+        StringBuilder text = new StringBuilder();
+        BufferedReader reader = null;
+        try {
+            reader = new BufferedReader(new InputStreamReader(new FileInputStream(file), "UTF-8"));
+            String line;
+            while ((line = reader.readLine()) != null) {
+                text.append(line).append('\n');
+            }
+        } catch (Exception error) {
+            text.append("Unable to read log: ").append(error.toString());
+        } finally {
+            if (reader != null) {
+                try { reader.close(); } catch (Exception ignored) {}
+            }
+        }
+        return text.toString();
+    }
+
+    static String filePath() {
+        File file = getFile();
+        return file == null ? "external storage unavailable" : file.getAbsolutePath();
+    }
+
+    private static File getFile() {
+        try {
+            if (!Environment.MEDIA_MOUNTED.equals(Environment.getExternalStorageState())) return null;
+            return new File(new File(Environment.getExternalStorageDirectory(), DIRECTORY), FILE_NAME);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+}

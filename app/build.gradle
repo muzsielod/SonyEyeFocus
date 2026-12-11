@@ -1,0 +1,28 @@
+apply plugin: 'com.android.application'
+
+android {
+    compileSdkVersion 25
+    buildToolsVersion "25.0.2"
+
+    defaultConfig {
+        applicationId "com.muzsielod.sonyeyefocus"
+        minSdkVersion 10
+        targetSdkVersion 10
+        versionCode 1
+        versionName "0.1.0-prototype"
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_6
+        targetCompatibility JavaVersion.VERSION_1_6
+    }
+
+    lintOptions {
+        abortOnError false
+    }
+}
+
+dependencies {
+    // Compile against Sony's camera APIs; the camera provides these classes at runtime.
+    provided 'com.github.ma1co.OpenMemories-Framework:stubs:-SNAPSHOT'
+}

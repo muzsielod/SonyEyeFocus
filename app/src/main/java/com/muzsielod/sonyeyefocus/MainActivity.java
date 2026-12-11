@@ -1,0 +1,216 @@
+package com.muzsielod.sonyeyefocus;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.graphics.Color;
+import android.os.Bundle;
+import android.os.Handler;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowManager;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import com.sony.scalar.sysutil.ScalarInput;
+
+public final class MainActivity extends Activity {
+    private static final long DELETE_LONG_PRESS_MS = 850L;
+
+    private final Handler handler = new Handler();
+    private final TextView[] rows = new TextView[6];
+    private LinearLayout menu;
+    private TextView footer;
+    private int selected;
+    private boolean deleteLongPressed;
+    private boolean deleteIsDown;
+
+    private final Runnable deleteLongPress = new Runnable() {
+        public void run() {
+            if (!deleteIsDown || isFinishing()) return;
+            deleteLongPressed = true;
+            AppLog.write(MainActivity.this, "Menu long-press Delete: opening diagnostics");
+            startActivity(new Intent(MainActivity.this, DiagnosticActivity.class));
+        }
+    };
+
+    @Override
+    public void onCreate(Bundle state) {
+        super.onCreate(state);
+        requestWindowFeature(Window.FEATURE_NO_TITLE);
+        getWindow().setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN,
+                WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        buildMenu();
+        renderMenu();
+    }
+
+    private void buildMenu() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Color.BLACK);
+        root.setPadding(34, 20, 34, 14);
+
+        TextView title = new TextView(this);
+        title.setText("SONY EYEFOCUS");
+        title.setTextColor(Color.WHITE);
+        title.setTextSize(27);
+        title.setGravity(Gravity.CENTER_VERTICAL);
+        root.addView(title, new LinearLayout.LayoutParams(-1, 52));
+
+        TextView subtitle = new TextView(this);
+        subtitle.setText("ILCE-7  |  MANUAL EYE-FOCUS ASSIST PROTOTYPE");
+        subtitle.setTextColor(Color.rgb(150, 170, 190));
+        subtitle.setTextSize(13);
+        root.addView(subtitle, new LinearLayout.LayoutParams(-1, 30));
+
+        ScrollView scroll = new ScrollView(this);
+        menu = new LinearLayout(this);
+        menu.setOrientation(LinearLayout.VERTICAL);
+        String[] labels = new String[] {
+                "START LIVE VIEW",
+                "AUTOMATIC EYE MAGNIFICATION",
+                "MAGNIFICATION LEVEL",
+                "EYE SELECTION",
+                "TRACKING SENSITIVITY",
+                "EXIT"
+        };
+        for (int i = 0; i < labels.length; i++) {
+            TextView row = new TextView(this);
+            row.setTextSize(18);
+            row.setTextColor(Color.WHITE);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(16, 5, 16, 5);
+            rows[i] = row;
+            menu.addView(row, new LinearLayout.LayoutParams(-1, 52));
+        }
+        scroll.addView(menu);
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        footer = new TextView(this);
+        footer.setTextColor(Color.LTGRAY);
+        footer.setTextSize(13);
+        footer.setText("UP/DOWN select   LEFT/RIGHT change   ENTER open   DELETE exit\nLONG-PRESS DELETE: diagnostics");
+        root.addView(footer, new LinearLayout.LayoutParams(-1, 45));
+        setContentView(root);
+    }
+
+    private void renderMenu() {
+        boolean auto = EyeFocusSettings.autoMagnification(this);
+        for (int i = 0; i < rows.length; i++) {
+            String value = "";
+            if (i == 1) value = auto ? "   ON" : "   OFF";
+            if (i == 2) value = "   " + EyeFocusSettings.magnificationLabel(
+                    EyeFocusSettings.magnificationChoice(this));
+            if (i == 3) value = "   " + EyeFocusSettings.eyeLabel(
+                    EyeFocusSettings.eyeSelection(this));
+            if (i == 4) value = "   " + EyeFocusSettings.sensitivityLabel(
+                    EyeFocusSettings.sensitivity(this));
+            String label;
+            switch (i) {
+                case 0: label = "START LIVE VIEW"; break;
+                case 1: label = "AUTOMATIC EYE MAGNIFICATION" + value; break;
+                case 2: label = "MAGNIFICATION LEVEL" + value; break;
+                case 3: label = "EYE SELECTION" + value; break;
+                case 4: label = "TRACKING SENSITIVITY" + value; break;
+                default: label = "EXIT"; break;
+            }
+            rows[i].setText((i == selected ? "▶  " : "   ") + label);
+            rows[i].setBackgroundColor(i == selected ? Color.rgb(35, 75, 110) : Color.BLACK);
+            rows[i].setTextColor(i == selected ? Color.WHITE : Color.rgb(205, 215, 225));
+        }
+    }
+
+    private void changeSelected(int direction) {
+        if (selected == 1) {
+            EyeFocusSettings.setAutoMagnification(this, !EyeFocusSettings.autoMagnification(this));
+        } else if (selected == 2) {
+            EyeFocusSettings.setMagnificationChoice(this,
+                    (EyeFocusSettings.magnificationChoice(this) + direction + 3) % 3);
+        } else if (selected == 3) {
+            EyeFocusSettings.setEyeSelection(this,
+                    (EyeFocusSettings.eyeSelection(this) + direction + 3) % 3);
+        } else if (selected == 4) {
+            EyeFocusSettings.setSensitivity(this,
+                    (EyeFocusSettings.sensitivity(this) + direction + 3) % 3);
+        }
+        renderMenu();
+    }
+
+    private void activateSelected() {
+        if (selected == 0) {
+            startActivity(new Intent(this, LiveViewActivity.class));
+        } else if (selected == 1 || selected == 2 || selected == 3 || selected == 4) {
+            changeSelected(1);
+        } else {
+            finish();
+        }
+    }
+
+    private static int scan(KeyEvent event) {
+        int value = event.getScanCode();
+        return value == 0 ? event.getKeyCode() : value;
+    }
+
+    private boolean isDelete(int code) {
+        return code == ScalarInput.ISV_KEY_DELETE || code == ScalarInput.ISV_KEY_SK2;
+    }
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        int code = scan(event);
+        if (isDelete(code)) {
+            if (!deleteIsDown && event.getRepeatCount() == 0) {
+                deleteIsDown = true;
+                deleteLongPressed = false;
+                handler.postDelayed(deleteLongPress, DELETE_LONG_PRESS_MS);
+            }
+            return true;
+        }
+        if (code == ScalarInput.ISV_KEY_UP || keyCode == KeyEvent.KEYCODE_DPAD_UP) {
+            selected = (selected + rows.length - 1) % rows.length;
+            renderMenu();
+            return true;
+        }
+        if (code == ScalarInput.ISV_KEY_DOWN || keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+            selected = (selected + 1) % rows.length;
+            renderMenu();
+            return true;
+        }
+        if (code == ScalarInput.ISV_KEY_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+            changeSelected(-1);
+            return true;
+        }
+        if (code == ScalarInput.ISV_KEY_RIGHT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+            changeSelected(1);
+            return true;
+        }
+        if (code == ScalarInput.ISV_KEY_ENTER || keyCode == KeyEvent.KEYCODE_ENTER
+                || keyCode == KeyEvent.KEYCODE_DPAD_CENTER) {
+            if (event.getRepeatCount() == 0) activateSelected();
+            return true;
+        }
+        return super.onKeyDown(keyCode, event);
+    }
+
+    @Override
+    public boolean onKeyUp(int keyCode, KeyEvent event) {
+        int code = scan(event);
+        if (isDelete(code)) {
+            handler.removeCallbacks(deleteLongPress);
+            boolean wasLongPress = deleteLongPressed;
+            deleteIsDown = false;
+            deleteLongPressed = false;
+            if (!wasLongPress) finish();
+            return true;
+        }
+        return super.onKeyUp(keyCode, event);
+    }
+
+    @Override
+    protected void onDestroy() {
+        handler.removeCallbacks(deleteLongPress);
+        super.onDestroy();
+    }
+}
