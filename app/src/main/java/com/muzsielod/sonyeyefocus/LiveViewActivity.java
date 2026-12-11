@@ -162,6 +162,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private String lastStatusMessage = "Opening Sony camera...";
 
     private long lastEyeSeenAt;
+    private long lastKeyTraceAt;
     private long lastMagnifierUpdateAt;
     private long lastEyeLogAt;
     private int lastEyeX = Integer.MIN_VALUE;
@@ -1318,15 +1319,40 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         return value == 0 ? event.getKeyCode() : value;
     }
 
+    private boolean isKey(KeyEvent event, int scalarCode, int androidCode) {
+        return event.getScanCode() == scalarCode || event.getKeyCode() == scalarCode
+                || (androidCode >= 0 && event.getKeyCode() == androidCode);
+    }
+
     private boolean isDelete(int code) {
         return code == ScalarInput.ISV_KEY_DELETE || code == ScalarInput.ISV_KEY_SK2;
     }
 
     @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getAction() == KeyEvent.ACTION_DOWN
+                && isKey(event, ScalarInput.ISV_KEY_PLAY, -1)) {
+            if (event.getRepeatCount() == 0) {
+                AppLog.write(this, "PLAY intercepted before camera playback UI; keyCode="
+                        + event.getKeyCode() + " scanCode=" + event.getScanCode());
+                Intent reviewIntent = new Intent(this, ImageReviewActivity.class);
+                if (lastCaptureEye != null) {
+                    reviewIntent.putExtra(\"eye_anchor_valid\", true);
+                    reviewIntent.putExtra(\"eye_anchor_x\", (lastCaptureEye.x + 1000) / 2000.0f);
+                    reviewIntent.putExtra(\"eye_anchor_y\", (lastCaptureEye.y + 1000) / 2000.0f);
+                }
+                startActivity(reviewIntent);
+            }
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         int code = scan(event);
-        if (code == ScalarInput.ISV_KEY_MENU || code == ScalarInput.ISV_KEY_SK1
-                || keyCode == KeyEvent.KEYCODE_MENU) {
+        if (isKey(event, ScalarInput.ISV_KEY_MENU, KeyEvent.KEYCODE_MENU)
+                || isKey(event, ScalarInput.ISV_KEY_SK1, -1)) {
             if (event.getRepeatCount() == 0) {
                 cameraMenuOpen = !cameraMenuOpen;
                 if (cameraMenuOpen) {
@@ -1347,19 +1373,6 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             return super.onKeyDown(keyCode, event);
         }
         if (cameraMenuOpen) return super.onKeyDown(keyCode, event);
-        if (code == ScalarInput.ISV_KEY_PLAY) {
-            if (event.getRepeatCount() == 0) {
-                AppLog.write(this, "PLAY key: opening EyeFocus in-app photo review");
-                Intent reviewIntent = new Intent(this, ImageReviewActivity.class);
-                if (lastCaptureEye != null) {
-                    reviewIntent.putExtra("eye_anchor_valid", true);
-                    reviewIntent.putExtra("eye_anchor_x", (lastCaptureEye.x + 1000) / 2000.0f);
-                    reviewIntent.putExtra("eye_anchor_y", (lastCaptureEye.y + 1000) / 2000.0f);
-                }
-                startActivity(reviewIntent);
-            }
-            return true;
-        }
         if (isDelete(code)) {
             if (event.getRepeatCount() == 0) finish();
             return true;

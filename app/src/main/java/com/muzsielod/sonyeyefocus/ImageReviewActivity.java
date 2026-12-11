@@ -366,9 +366,14 @@ public final class ImageReviewActivity extends Activity {
         return value == 0 ? event.getKeyCode() : value;
     }
 
-    private boolean isAfMf(int code) {
-        return code == ScalarInput.ISV_KEY_AFMF
-                || code == ScalarInput.ISV_KEY_AEL_AFMF;
+    private boolean isKey(KeyEvent event, int scalarCode, int androidCode) {
+        return event.getScanCode() == scalarCode || event.getKeyCode() == scalarCode
+                || (androidCode >= 0 && event.getKeyCode() == androidCode);
+    }
+
+    private boolean isAfMf(KeyEvent event) {
+        return isKey(event, ScalarInput.ISV_KEY_AFMF, -1)
+                || isKey(event, ScalarInput.ISV_KEY_AEL_AFMF, -1);
     }
 
     private void returnToLiveView() {
@@ -377,29 +382,30 @@ public final class ImageReviewActivity extends Activity {
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
-        int code = scan(event);
-        if (isAfMf(code)) {
+        if (isAfMf(event)) {
             if (event.getRepeatCount() == 0) zoomIn();
             return true;
         }
-        if (code == ScalarInput.ISV_KEY_CUSTOM2) {
+        if (isKey(event, ScalarInput.ISV_KEY_CUSTOM2, -1)) {
             if (event.getRepeatCount() == 0) zoomOut();
             return true;
         }
-        if (code == ScalarInput.ISV_KEY_DELETE || code == ScalarInput.ISV_KEY_SK2
-                || code == ScalarInput.ISV_KEY_PLAY || code == ScalarInput.ISV_KEY_MENU
-                || keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_MENU) {
+        if (isKey(event, ScalarInput.ISV_KEY_DELETE, -1)
+                || isKey(event, ScalarInput.ISV_KEY_SK2, -1)
+                || isKey(event, ScalarInput.ISV_KEY_PLAY, -1)
+                || isKey(event, ScalarInput.ISV_KEY_MENU, KeyEvent.KEYCODE_MENU)
+                || keyCode == KeyEvent.KEYCODE_BACK) {
             if (event.getRepeatCount() == 0) returnToLiveView();
             return true;
         }
-        if (code == ScalarInput.ISV_KEY_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+        if (isKey(event, ScalarInput.ISV_KEY_LEFT, KeyEvent.KEYCODE_DPAD_LEFT)) {
             if (event.getRepeatCount() == 0 && selectedIndex + 1 < imageIds.length) {
                 selectedIndex++;
                 showSelectedImage();
             }
             return true;
         }
-        if (code == ScalarInput.ISV_KEY_RIGHT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+        if (isKey(event, ScalarInput.ISV_KEY_RIGHT, KeyEvent.KEYCODE_DPAD_RIGHT)) {
             if (event.getRepeatCount() == 0 && selectedIndex > 0) {
                 selectedIndex--;
                 showSelectedImage();

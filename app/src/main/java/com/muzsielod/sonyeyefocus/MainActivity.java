@@ -68,6 +68,8 @@ public final class MainActivity extends Activity {
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
+        scroll.setFocusable(false);
+        scroll.setFocusableInTouchMode(false);
         menuScroll = scroll;
         menu = new LinearLayout(this);
         menu.setOrientation(LinearLayout.VERTICAL);
@@ -86,7 +88,6 @@ public final class MainActivity extends Activity {
             row.setTextColor(Color.WHITE);
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setPadding(16, 5, 16, 5);
-            row.setFocusable(true);
             rows[i] = row;
             menu.addView(row, new LinearLayout.LayoutParams(-1, 52));
         }
@@ -147,7 +148,6 @@ public final class MainActivity extends Activity {
                 } else if (rowBottom > visibleBottom) {
                     menuScroll.scrollTo(0, rowBottom - menuScroll.getHeight());
                 }
-                selectedRow.requestFocus();
             }
         });
     }
@@ -192,8 +192,14 @@ public final class MainActivity extends Activity {
         return value == 0 ? event.getKeyCode() : value;
     }
 
-    private boolean isDelete(int code) {
-        return code == ScalarInput.ISV_KEY_DELETE || code == ScalarInput.ISV_KEY_SK2;
+    private boolean isKey(KeyEvent event, int scalarCode, int androidCode) {
+        return event.getScanCode() == scalarCode || event.getKeyCode() == scalarCode
+                || (androidCode >= 0 && event.getKeyCode() == androidCode);
+    }
+
+    private boolean isDelete(KeyEvent event) {
+        return isKey(event, ScalarInput.ISV_KEY_DELETE, -1)
+                || isKey(event, ScalarInput.ISV_KEY_SK2, -1);
     }
 
     @Override
@@ -211,9 +217,26 @@ public final class MainActivity extends Activity {
     }
 
     @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getAction() == KeyEvent.ACTION_DOWN) {
+            if (isDelete(event)
+                    || isKey(event, ScalarInput.ISV_KEY_UP, KeyEvent.KEYCODE_DPAD_UP)
+                    || isKey(event, ScalarInput.ISV_KEY_DOWN, KeyEvent.KEYCODE_DPAD_DOWN)
+                    || isKey(event, ScalarInput.ISV_KEY_LEFT, KeyEvent.KEYCODE_DPAD_LEFT)
+                    || isKey(event, ScalarInput.ISV_KEY_RIGHT, KeyEvent.KEYCODE_DPAD_RIGHT)
+                    || isKey(event, ScalarInput.ISV_KEY_ENTER, KeyEvent.KEYCODE_ENTER)
+                    || event.getKeyCode() == KeyEvent.KEYCODE_DPAD_CENTER) {
+                return onKeyDown(event.getKeyCode(), event);
+            }
+        } else if (event.getAction() == KeyEvent.ACTION_UP && isDelete(event)) {
+            return onKeyUp(event.getKeyCode(), event);
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
-        int code = scan(event);
-        if (isDelete(code)) {
+        if (isDelete(event)) {
             if (!deleteIsDown && event.getRepeatCount() == 0) {
                 deleteIsDown = true;
                 deleteLongPressed = false;
@@ -221,25 +244,25 @@ public final class MainActivity extends Activity {
             }
             return true;
         }
-        if (code == ScalarInput.ISV_KEY_UP || keyCode == KeyEvent.KEYCODE_DPAD_UP) {
+        if (isKey(event, ScalarInput.ISV_KEY_UP, KeyEvent.KEYCODE_DPAD_UP)) {
             selected = (selected + rows.length - 1) % rows.length;
             renderMenu();
             return true;
         }
-        if (code == ScalarInput.ISV_KEY_DOWN || keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+        if (isKey(event, ScalarInput.ISV_KEY_DOWN, KeyEvent.KEYCODE_DPAD_DOWN)) {
             selected = (selected + 1) % rows.length;
             renderMenu();
             return true;
         }
-        if (code == ScalarInput.ISV_KEY_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+        if (isKey(event, ScalarInput.ISV_KEY_LEFT, KeyEvent.KEYCODE_DPAD_LEFT)) {
             changeSelected(-1);
             return true;
         }
-        if (code == ScalarInput.ISV_KEY_RIGHT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+        if (isKey(event, ScalarInput.ISV_KEY_RIGHT, KeyEvent.KEYCODE_DPAD_RIGHT)) {
             changeSelected(1);
             return true;
         }
-        if (code == ScalarInput.ISV_KEY_ENTER || keyCode == KeyEvent.KEYCODE_ENTER
+        if (isKey(event, ScalarInput.ISV_KEY_ENTER, KeyEvent.KEYCODE_ENTER)
                 || keyCode == KeyEvent.KEYCODE_DPAD_CENTER) {
             if (event.getRepeatCount() == 0) activateSelected();
             return true;
@@ -249,8 +272,7 @@ public final class MainActivity extends Activity {
 
     @Override
     public boolean onKeyUp(int keyCode, KeyEvent event) {
-        int code = scan(event);
-        if (isDelete(code)) {
+        if (isDelete(event)) {
             handler.removeCallbacks(deleteLongPress);
             boolean wasLongPress = deleteLongPressed;
             deleteIsDown = false;
