@@ -15,6 +15,8 @@ The initial prototype is developed on the `prototype/native-eye-assist` branch. 
 - Native camera live view.
 - Sony `CameraEx` face-detection listener and `FaceInfo.leftEye/rightEye` tracking.
 - Sony preview magnification API.
+- Equal-sized, score-free eye markers that disappear while zoomed.
+- Native MENU key passthrough and in-app photo review launched with PLAY.
 - Configurable automatic/manual eye selection, magnification and tracking sensitivity.
 - In-app diagnostics opened by **long-pressing Delete while on the main menu**.
 

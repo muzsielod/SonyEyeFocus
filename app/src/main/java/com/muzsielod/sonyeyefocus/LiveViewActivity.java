@@ -1,6 +1,7 @@
 package com.muzsielod.sonyeyefocus;
 
 import android.app.Activity;
+import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
@@ -121,6 +122,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private boolean manualOverride;
     private boolean capturing;
     private boolean runtimeAutoEnabled;
+    private boolean cameraMenuOpen;
 
     private int selectedMagnificationLevel;
     private int magnificationFactor = 100;
@@ -233,7 +235,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     private final Camera.PreviewCallback sharpnessPreviewCallback = new Camera.PreviewCallback() {
         public void onPreviewFrame(byte[] data, Camera source) {
-            if (!resumed || !previewStarted || !previewLumaSupported || data == null
+            if (!resumed || cameraMenuOpen || !previewStarted || !previewLumaSupported || data == null
                     || previewWidth < 32 || previewHeight < 32) return;
             long now = SystemClock.uptimeMillis();
             if (!previewCallbackSeen) {
@@ -343,6 +345,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     protected void onResume() {
         super.onResume();
         resumed = true;
+        cameraMenuOpen = false;
+        if (eyeOverlay != null) eyeOverlay.setVisibility(View.VISIBLE);
+        if (statusView != null) statusView.setVisibility(View.VISIBLE);
         handler.removeCallbacks(lossMonitor);
         handler.postDelayed(lossMonitor, 300L);
         if (surfaceHolder != null && surfaceHolder.getSurface() != null
@@ -375,8 +380,12 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private void openCameraIfNeeded() {
         if (!resumed || cameraEx != null || surfaceHolder == null) return;
         try {
-            AppLog.write(this, "Opening CameraEx.open(0,null)");
-            cameraEx = CameraEx.open(0, null);
+            AppLog.write(this, "Opening CameraEx with preview and inherited camera settings");
+            CameraEx.OpenOptions openOptions = new CameraEx.OpenOptions();
+            openOptions.setPreview(true);
+            openOptions.setInheritSetting(true);
+            openOptions.setRecordingMode(CameraEx.RECORDING_MODE_STILL);
+            cameraEx = CameraEx.open(0, openOptions);
             if (cameraEx == null) throw new IllegalStateException("CameraEx.open returned null");
             normalCamera = cameraEx.getNormalCamera();
             if (normalCamera == null) throw new IllegalStateException("getNormalCamera returned null");
@@ -743,7 +752,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private void processFaces(FaceInfo[] faces) {
-        if (!resumed || cameraEx == null) return;
+        if (!resumed || cameraMenuOpen || cameraEx == null) return;
         if (faces == null || faces.length == 0) return;
 
         FaceInfo best = null;
@@ -792,8 +801,14 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             lastEyeY = eye.y;
             if (lastEyeSeenAt - lastEyeLogAt > 1500L) {
                 lastEyeLogAt = lastEyeSeenAt;
-                AppLog.write(this, "Eye target x=" + eye.x + " y=" + eye.y
-                        + " score=" + best.score + " faceId=" + best.id);
+                String pose = best.faceAngle == null ? "unknown"
+                        : "angle=" + best.faceAngle.angle + ",yaw=" + best.faceAngle.yaw;
+                AppLog.write(this, "Eye geometry target=(" + eye.x + "," + eye.y + ")"
+                        + " faceId=" + best.id + " rect=" + best.rect
+                        + " leftEye=" + best.leftEye + " rightEye=" + best.rightEye
+                        + " pose={" + pose + "} preview=" + previewWidth + "x" + previewHeight
+                        + " overlay=" + (eyeOverlay == null ? "unmeasured"
+                            : eyeOverlay.getWidth() + "x" + eyeOverlay.getHeight()));
             }
         }
 
@@ -1302,6 +1317,35 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         int code = scan(event);
+        if (code == ScalarInput.ISV_KEY_MENU || code == ScalarInput.ISV_KEY_SK1
+                || keyCode == KeyEvent.KEYCODE_MENU) {
+            if (event.getRepeatCount() == 0) {
+                cameraMenuOpen = !cameraMenuOpen;
+                if (cameraMenuOpen) {
+                    if (magnified) stopMagnification("Camera menu opened");
+                    if (eyeOverlay != null) eyeOverlay.setVisibility(View.INVISIBLE);
+                    if (statusView != null) statusView.setVisibility(View.INVISIBLE);
+                    AppLog.write(this, "Camera MENU opened; directional and camera keys pass through");
+                } else {
+                    if (eyeOverlay != null) eyeOverlay.setVisibility(View.VISIBLE);
+                    if (statusView != null) statusView.setVisibility(View.VISIBLE);
+                    updateEyeOverlay();
+                    updateStatus(lastStatusMessage);
+                    AppLog.write(this, "Camera MENU closed; EyeFocus controls resumed");
+                    if (runtimeAutoEnabled && currentEye != null) trackEye(currentEye);
+                }
+            }
+            // Let the camera firmware draw and operate its native menu.
+            return super.onKeyDown(keyCode, event);
+        }
+        if (cameraMenuOpen) return super.onKeyDown(keyCode, event);
+        if (code == ScalarInput.ISV_KEY_PLAY) {
+            if (event.getRepeatCount() == 0) {
+                AppLog.write(this, "PLAY key: opening EyeFocus in-app photo review");
+                startActivity(new Intent(this, ImageReviewActivity.class));
+            }
+            return true;
+        }
         if (isDelete(code)) {
             if (event.getRepeatCount() == 0) finish();
             return true;

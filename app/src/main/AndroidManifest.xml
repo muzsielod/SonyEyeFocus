@@ -31,6 +31,12 @@
             android:label="EyeFocus Live View" />
 
         <activity
+            android:name=".ImageReviewActivity"
+            android:configChanges="orientation|keyboardHidden"
+            android:screenOrientation="landscape"
+            android:label="EyeFocus Photo Review" />
+
+        <activity
             android:name=".DiagnosticActivity"
             android:configChanges="orientation|keyboardHidden"
             android:screenOrientation="landscape"
