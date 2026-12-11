@@ -158,6 +158,16 @@ public final class MainActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        // The long-press opens another Activity while Delete may still be held.
+        // Reset the key state when returning from Diagnostics so the next hold works.
+        handler.removeCallbacks(deleteLongPress);
+        deleteIsDown = false;
+        deleteLongPressed = false;
+    }
+
+    @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         int code = scan(event);
         if (isDelete(code)) {

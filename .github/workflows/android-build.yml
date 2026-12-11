@@ -16,19 +16,24 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up JDK 8
+      - name: Set up JDK 17 for Android SDK tools
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '8'
+          java-version: '17'
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
       - name: Install Android SDK 25 and Build Tools
         run: |
-          yes | sdkmanager --licenses >/dev/null
           sdkmanager "platforms;android-25" "build-tools;25.0.2"
+
+      - name: Switch to JDK 8 for legacy Android Gradle Plugin
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '8'
 
       - name: Set up Gradle 2.14.1
         uses: gradle/actions/setup-gradle@v3
