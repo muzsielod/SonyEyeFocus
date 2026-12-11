@@ -473,9 +473,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private void setMagnificationAtLevel(int level, int x, int y) {
         if (cameraEx == null) return;
         int factor = ratioForLevel(level);
-        magnificationLimit = Math.max(0, 1000 - (100000 / factor));
-        int nextX = EyeFocusSettings.clamp(x, -magnificationLimit, magnificationLimit);
-        int nextY = EyeFocusSettings.clamp(y, -magnificationLimit, magnificationLimit);
+        magnifierLimit = Math.max(0, 1000 - (100000 / factor));
+        int nextX = EyeFocusSettings.clamp(x, -magnifierLimit, magnifierLimit);
+        int nextY = EyeFocusSettings.clamp(y, -magnifierLimit, magnifierLimit);
         try {
             cameraEx.setPreviewMagnification(level, new Pair<Integer, Integer>(nextX, nextY));
             magnifierX = nextX;
@@ -497,9 +497,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     private void updateMagnifierLimit() {
         if (magnificationFactor > 100) {
-            magnificationLimit = Math.max(0, 1000 - (100000 / magnificationFactor));
+            magnifierLimit = Math.max(0, 1000 - (100000 / magnificationFactor));
         } else {
-            magnificationLimit = 0;
+            magnifierLimit = 0;
         }
     }
 
