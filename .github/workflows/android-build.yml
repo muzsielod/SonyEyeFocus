@@ -32,7 +32,7 @@ jobs:
         run: |
           SDK_ROOT="$RUNNER_TEMP/sonyeyefocus-sdk"
           mkdir -p "$SDK_ROOT"
-          printf 'y\\n%.0s' {1..50} | sdkmanager --sdk_root="$SDK_ROOT" --licenses >/dev/null
+          for i in $(seq 1 50); do echo y; done | sdkmanager --sdk_root="$SDK_ROOT" --licenses >/dev/null
           sdkmanager --sdk_root="$SDK_ROOT" "platforms;android-25" "build-tools;28.0.3"
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
