@@ -18,6 +18,11 @@ final class EyeFocusSettings {
     static final int SENS_MEDIUM = 1;
     static final int SENS_HIGH = 2;
 
+    static final int MAG_2X = 0;
+    static final int MAG_4X = 1;
+    static final int MAG_5_9X = 2;
+    static final int MAG_MAX = 3;
+
     private EyeFocusSettings() {}
 
     static SharedPreferences prefs(Context context) {
@@ -29,7 +34,7 @@ final class EyeFocusSettings {
     }
 
     static int magnificationChoice(Context context) {
-        return clamp(prefs(context).getInt(MAG_CHOICE, 1), 0, 2);
+        return clamp(prefs(context).getInt(MAG_CHOICE, 1), MAG_2X, MAG_MAX);
     }
 
     static int eyeSelection(Context context) {
@@ -45,7 +50,7 @@ final class EyeFocusSettings {
     }
 
     static void setMagnificationChoice(Context context, int value) {
-        prefs(context).edit().putInt(MAG_CHOICE, clamp(value, 0, 2)).commit();
+        prefs(context).edit().putInt(MAG_CHOICE, clamp(value, MAG_2X, MAG_MAX)).commit();
     }
 
     static void setEyeSelection(Context context, int value) {
@@ -69,8 +74,9 @@ final class EyeFocusSettings {
     }
 
     static String magnificationLabel(int value) {
-        if (value == 0) return "2.0x";
-        if (value == 2) return "5.9x";
+        if (value == MAG_2X) return "2.0x";
+        if (value == MAG_5_9X) return "5.9x";
+        if (value == MAG_MAX) return "MAX (body limit)";
         return "4.0x";
     }
 

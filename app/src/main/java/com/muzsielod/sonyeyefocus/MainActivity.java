@@ -127,7 +127,7 @@ public final class MainActivity extends Activity {
             EyeFocusSettings.setAutoMagnification(this, !EyeFocusSettings.autoMagnification(this));
         } else if (selected == 2) {
             EyeFocusSettings.setMagnificationChoice(this,
-                    (EyeFocusSettings.magnificationChoice(this) + direction + 3) % 3);
+                    (EyeFocusSettings.magnificationChoice(this) + direction + 4) % 4);
         } else if (selected == 3) {
             EyeFocusSettings.setEyeSelection(this,
                     (EyeFocusSettings.eyeSelection(this) + direction + 3) % 3);

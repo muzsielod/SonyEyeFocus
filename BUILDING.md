@@ -35,10 +35,6 @@ app/build/outputs/apk/debug/app-debug.apk
 
 The GitHub Actions workflow uses a dedicated clean SDK directory containing only Android platform 25 and Build Tools 28.0.3. This avoids incompatibilities between the older Android Gradle Plugin and new SDK package metadata installed on current hosted runners. The workflow publishes the debug APK as an artifact.
 
-## Install on the camera
-
-Use PMCA-RE to install the APK on the camera. The app is designed to run as a PlayMemories camera application; it is not a normal Android phone application.
-
 ## Controls
 
 ### Main menu
@@ -48,6 +44,7 @@ Use PMCA-RE to install the APK on the camera. The app is designed to run as a Pl
 - ENTER: open Live View / activate selected item
 - DELETE: exit the app
 - **Long-press DELETE: open the built-in diagnostic screen**
+- Magnification options: 2.0x, 4.0x, 5.9x and MAX (highest ratio reported by the camera)
 
 ### Live View
 
@@ -58,6 +55,8 @@ Use PMCA-RE to install the APK on the camera. The app is designed to run as a Pl
 - Full shutter: return to the full frame and request a normal camera capture
 - DELETE: return to the menu
 
+The overlay draws markers around the detected eye positions. Its green state is a local preview-detail (Tenengrad) estimate, not a Sony AF-lock confirmation; yellow means the eye is detected but the local sharpness estimate has not crossed its threshold. Sharpness estimation currently uses NV21 preview data only. The app preserves a detected eye for about 6.1 seconds after the last valid eye callback before returning from automatic magnification.
+
 The diagnostic screen opens the native camera preview, reports supported face-detection modes and native magnification levels, logs face/eye coordinates, and lets ENTER test the camera's native magnifier. Logs are written to `/SonyEyeFocus/diagnostics.txt` on the memory card when external storage is available.
 
 ## Important prototype status
@@ -66,7 +65,8 @@ The Sony APIs are present in OpenMemories Framework stubs, but their behavior mu
 
 - Whether ILCE-7 firmware 3.20 reports face/eye coordinates through `FaceInfo`.
 - Whether the reported eye points use the expected camera coordinate space.
-- Which preview-magnification levels the ILCE-7 actually supports.
+- Which preview-magnification levels the ILCE-7 actually supports. MAX cannot exceed the highest native level reported by the body.
 - Whether preview magnification and face detection can run together without affecting shutter operation.
+- Whether the local preview sharpness score correlates well with manual eye focus under different lighting and eye detail.
 
 The diagnostic screen is part of the application. No separate diagnostic APK is required.
