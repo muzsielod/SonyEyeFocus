@@ -1348,7 +1348,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
             lastEventKeyCode = event.getKeyCode();
             lastEventScanCode = event.getScanCode();
-            if (isKey(event, ScalarInput.ISV_KEY_PLAY, -1)) {
+            if (isKey(event, ScalarInput.ISV_KEY_PLAY, KeyEvent.KEYCODE_MEDIA_PLAY)
+                    || event.getKeyCode() == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
                 if (event.getRepeatCount() == 0) openPhotoReview();
                 return true;
             }

@@ -81,3 +81,5 @@ Directional, ENTER, DELETE and PLAY handling is now performed before the focused
 ### 0.7.1 key handling
 
 The main menu has a dedicated PHOTO REVIEW entry, and the camera PLAY button opens the same in-app review from both the main menu and Live View. Camera key events are intercepted at Activity dispatch before child views or Sony's playback UI. Menu rows remain non-focusable, and scrolling only moves the visible selection window. Scalar input codes are matched in both event scan-code and key-code fields.
+
+The PLAY interception also accepts Android's standard MEDIA_PLAY and MEDIA_PLAY_PAUSE key codes as fallbacks in addition to Sony's Scalar PLAY code.

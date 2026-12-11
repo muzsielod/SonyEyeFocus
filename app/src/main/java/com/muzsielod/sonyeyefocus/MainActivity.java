@@ -70,8 +70,6 @@ public final class MainActivity extends Activity {
         scroll.setFillViewport(true);
         scroll.setFocusable(false);
         scroll.setFocusableInTouchMode(false);
-        scroll.setFocusable(false);
-        scroll.setFocusableInTouchMode(false);
         menuScroll = scroll;
         menu = new LinearLayout(this);
         menu.setOrientation(LinearLayout.VERTICAL);
@@ -236,7 +234,8 @@ public final class MainActivity extends Activity {
                     || isKey(event, ScalarInput.ISV_KEY_LEFT, KeyEvent.KEYCODE_DPAD_LEFT)
                     || isKey(event, ScalarInput.ISV_KEY_RIGHT, KeyEvent.KEYCODE_DPAD_RIGHT)
                     || isKey(event, ScalarInput.ISV_KEY_ENTER, KeyEvent.KEYCODE_ENTER)
-                    || isKey(event, ScalarInput.ISV_KEY_PLAY, -1)
+                    || isKey(event, ScalarInput.ISV_KEY_PLAY, KeyEvent.KEYCODE_MEDIA_PLAY)
+                    || event.getKeyCode() == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
                     || event.getKeyCode() == KeyEvent.KEYCODE_DPAD_CENTER) {
                 return onKeyDown(event.getKeyCode(), event);
             }
