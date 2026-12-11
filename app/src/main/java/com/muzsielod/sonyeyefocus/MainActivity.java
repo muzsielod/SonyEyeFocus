@@ -164,7 +164,10 @@ public final class MainActivity extends Activity {
         // Reset the key state when returning from Diagnostics so the next hold works.
         handler.removeCallbacks(deleteLongPress);
         deleteIsDown = false;
-        deleteLongPressed = false;
+        // Preserve the consumed long-press until a possible key-up is received.
+        // If key-up already happened while Diagnostics was foregrounded, the next
+        // key-down resets this flag before scheduling another hold.
+        
     }
 
     @Override

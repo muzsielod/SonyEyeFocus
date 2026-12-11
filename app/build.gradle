@@ -24,5 +24,5 @@ android {
 
 dependencies {
     // Compile against Sony's camera APIs; the camera provides these classes at runtime.
-    provided 'com.github.ma1co.OpenMemories-Framework:stubs:-SNAPSHOT'
+    compileOnly 'com.github.ma1co.OpenMemories-Framework:stubs:-SNAPSHOT'
 }
