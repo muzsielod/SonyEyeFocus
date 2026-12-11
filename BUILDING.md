@@ -33,7 +33,7 @@ The debug APK is written to:
 app/build/outputs/apk/debug/app-debug.apk
 ```
 
-A GitHub Actions workflow builds the prototype on pushes to `prototype/**` and publishes the debug APK as a workflow artifact.
+The GitHub Actions workflow uses a dedicated clean SDK directory containing only Android platform 25 and Build Tools 28.0.3. This avoids incompatibilities between the older Android Gradle Plugin and new SDK package metadata installed on current hosted runners. The workflow publishes the debug APK as an artifact.
 
 ## Install on the camera
 
