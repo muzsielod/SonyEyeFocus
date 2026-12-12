@@ -8,8 +8,8 @@ android {
         applicationId "com.muzsielod.sonyeyefocus"
         minSdkVersion 10
         targetSdkVersion 10
-        versionCode 25
-        versionName "0.9.14-preview-play-overlay"
+        versionCode 26
+        versionName "0.9.15-preview-photo-overlay"
     }
 
     compileOptions {
