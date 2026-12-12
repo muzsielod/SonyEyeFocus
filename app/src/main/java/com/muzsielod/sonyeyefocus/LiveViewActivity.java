@@ -379,18 +379,16 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
         statusView = new TextView(this);
         statusView.setTextColor(Color.WHITE);
-        statusView.setTextSize(11);
+        statusView.setTextSize(13);
         statusView.setBackgroundColor(0xB8000000);
-        statusView.setPadding(dp(8), dp(6), dp(8), dp(6));
+        statusView.setPadding(dp(10), dp(5), dp(10), dp(5));
         statusView.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
-        statusView.setMaxLines(7);
+        statusView.setMaxLines(3);
         statusView.setText("Opening Sony camera...");
-        // Keep the status panel inside the image area, aligned with the lower-right
-        // physical PLAY control. Lifting it off the lower edge prevents HUD rows
-        // from being clipped by the camera display's bottom boundary.
-        FrameLayout.LayoutParams hud = new FrameLayout.LayoutParams(dp(244), -2,
-                Gravity.BOTTOM | Gravity.RIGHT);
-        hud.setMargins(0, 0, dp(8), dp(24));
+        // Keep the entire HUD clear of the display's bottom edge, where the final
+        // text row was being clipped on the camera's live-view screen.
+        FrameLayout.LayoutParams hud = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
+        hud.setMargins(dp(6), 0, dp(6), dp(20));
         root.addView(statusView, hud);
 
         setContentView(root);
@@ -1623,23 +1621,21 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     private void updateStatus(String message) {
         lastStatusMessage = message;
+        String focusText = "L " + scoreText(leftSharpness) + "  R " + scoreText(rightSharpness);
         String holdText = eyeLossHoldSeconds == 0 ? "HOLD:SHUTTER"
                 : "HOLD:" + eyeLossHoldSeconds + "s";
-        String focusText = "L " + scoreText(leftSharpness) + "  R "
-                + scoreText(rightSharpness) + "  " + holdText;
+        holdText += "  MIN SS:" + EyeFocusSettings.minAutoIsoShutterLabel(
+                minimumShutterSpeedDenominator);
         String previewText = previewCallbackSeen ? "PV:ANDROID"
                 : (previewSequenceFrameSeen ? "PV:SONY"
                 : (previewSequenceFailed ? "PV:N/A" : "PV:WAIT"));
-        String exposureText = "MIN SS:"
-                + EyeFocusSettings.minAutoIsoShutterLabel(minimumShutterSpeedDenominator)
-                + "  " + previewText;
         final String controls = shutterSequenceActive
-                ? "S2: PHOTO  |  HOLD: BURST\nRELEASE: STOP"
+                ? "S2: PHOTO  |  HOLD: CONTINUOUS  |  RELEASE: STOP"
                 : (halfPressMagnificationEnabled
-                    ? "S1: MAGNIFY  |  PLAY: PHOTO\nS2: CAPTURE"
-                    : "PLAY: PHOTO  |  S2: CAPTURE\nMENU: CAMERA");
-        final String text = message + "\n" + focusText + "\n" + exposureText
-                + "\n" + controls;
+                    ? "S1: MAGNIFY  |  PLAY: PHOTO  |  S2: CAPTURE"
+                    : "PLAY: PHOTO  |  S2: CAPTURE  |  MENU: CAMERA");
+        final String text = message + "\n" + focusText + "  |  " + holdText
+                + "  |  " + previewText + "\n" + controls;
         if (statusView != null) statusView.setText(text);
     }
 
