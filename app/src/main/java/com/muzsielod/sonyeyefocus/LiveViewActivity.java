@@ -1293,7 +1293,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 }
             }
         };
-        handler.postDelayed(nextShutterCapture, 250L);
+        // Let the A7's still-to-preview pipeline settle before the next still request.
+        handler.postDelayed(nextShutterCapture, 700L);
     }
 
     private void requestShutterCapture() {
