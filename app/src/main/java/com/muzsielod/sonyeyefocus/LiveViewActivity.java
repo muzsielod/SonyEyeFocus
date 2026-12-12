@@ -386,10 +386,16 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         if (statusView != null) statusView.setVisibility(View.VISIBLE);
         if (photoReviewReturnPending) {
             photoReviewReturnPending = false;
-            // Photo review pauses this Activity and releases CameraEx. Discard any
-            // old manual magnifier position so the newly opened face listener can
-            // reacquire the subject and resume automatic eye tracking.
+            // Re-arm the user's saved eye-tracking settings after photo review.
+            // The CameraEx instance was released while the viewer was foregrounded,
+            // so all coordinates and magnifier state must be reacquired from a fresh
+            // FaceInfo callback rather than reusing a stale eye position.
+            runtimeAutoEnabled = EyeFocusSettings.autoMagnification(this);
+            magnificationChoice = EyeFocusSettings.magnificationChoice(this);
             manualOverride = false;
+            currentEye = null;
+            leftEyePoint = null;
+            rightEyePoint = null;
             smoothedEye = null;
             lastEyeSeenAt = 0L;
             lastEyeX = Integer.MIN_VALUE;
@@ -399,8 +405,12 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             sharpnessEye = null;
             leftSharpness.reset();
             rightSharpness.reset();
+            clearMagnificationState();
             AppLog.write(this,
-                    "Returned from photo review; cleared manual override and awaiting fresh face/eye coordinates");
+                    "Returned from photo review; restored auto eye magnification="
+                            + runtimeAutoEnabled + " choice="
+                            + EyeFocusSettings.magnificationLabel(magnificationChoice)
+                            + "; waiting for fresh face/eye coordinates");
         }
         handler.removeCallbacks(lossMonitor);
         handler.postDelayed(lossMonitor, 300L);
