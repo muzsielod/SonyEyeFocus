@@ -3,6 +3,7 @@ name: Android prototype build
 on:
   push:
     branches:
+      - main
       - prototype/**
   pull_request:
     branches:
