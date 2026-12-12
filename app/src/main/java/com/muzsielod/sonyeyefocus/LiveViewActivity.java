@@ -1550,6 +1550,11 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             boolean pressed = isScalarKeyPressed(ScalarInput.ISV_KEY_PLAY)
                     || isScalarKeyPressed(ScalarInput.ISV_KEY_IR_PLAY)
                     || isScalarKeyPressed(ScalarInput.ISV_KEY_PREVIEW);
+            if (shutterHeld && isScalarKeyKnownReleased(ScalarInput.ISV_KEY_S2)) {
+                shutterHeld = false;
+                AppLog.write(LiveViewActivity.this,
+                        "Shutter key-status polling detected release; continuous capture will stop");
+            }
             if (pressed && !polledPlayPressed && !reviewOpening && !cameraMenuOpen) {
                 lastEventKeyCode = ScalarInput.ISV_KEY_PLAY;
                 lastEventScanCode = 0;
@@ -1567,6 +1572,16 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             KeyStatus status = ScalarInput.getKeyStatus(scalarKey);
             return status != null && status.valid == ScalarInput.VALID
                     && status.status == ScalarInput.STATUS_ON;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private boolean isScalarKeyKnownReleased(int scalarKey) {
+        try {
+            KeyStatus status = ScalarInput.getKeyStatus(scalarKey);
+            return status != null && status.valid == ScalarInput.VALID
+                    && status.status != ScalarInput.STATUS_ON;
         } catch (Throwable ignored) {
             return false;
         }
