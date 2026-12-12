@@ -577,23 +577,32 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             modifier.setIsoAutoMinShutterSpeedValue(chosen);
             normalCamera.setParameters(parameters);
             autoMinShutterApplied = true;
-            Camera.Parameters verifiedParameters = normalCamera.getParameters();
-            CameraEx.ParametersModifier verifiedModifier =
-                    cameraEx.createParametersModifier(verifiedParameters);
-            String verifiedMode = verifiedModifier.getIsoAutoMinShutterSpeedMode();
-            Pair<Integer, Integer> verifiedValue = verifiedModifier.getIsoAutoMinShutterSpeedValue();
-            AppLog.write(this, "Applied Sony ISO Auto minimum shutter speed request="
-                    + chosen.first + "/" + chosen.second + " (requested 1/"
-                    + minimumShutterSpeedDenominator + ") readBackMode=" + verifiedMode
-                    + " readBackValue=" + verifiedValue);
-            if (!"manual".equals(verifiedMode) || verifiedValue == null
-                    || Math.abs((verifiedValue.first.intValue() / (double) verifiedValue.second.intValue())
-                            - (chosen.first.intValue() / (double) chosen.second.intValue())) > 0.0000001) {
-                updateStatus("Camera did not confirm the requested minimum shutter speed");
-                AppLog.write(this, "WARNING: camera read-back did not match requested minimum shutter value");
+            try {
+                Camera.Parameters verifiedParameters = normalCamera.getParameters();
+                CameraEx.ParametersModifier verifiedModifier =
+                        cameraEx.createParametersModifier(verifiedParameters);
+                String verifiedMode = verifiedModifier.getIsoAutoMinShutterSpeedMode();
+                Pair<Integer, Integer> verifiedValue = verifiedModifier.getIsoAutoMinShutterSpeedValue();
+                AppLog.write(this, "Applied Sony ISO Auto minimum shutter speed request="
+                        + chosen.first + "/" + chosen.second + " (requested 1/"
+                        + minimumShutterSpeedDenominator + ") readBackMode=" + verifiedMode
+                        + " readBackValue=" + verifiedValue);
+                if (!"manual".equals(verifiedMode) || verifiedValue == null
+                        || Math.abs((verifiedValue.first.intValue() / (double) verifiedValue.second.intValue())
+                                - (chosen.first.intValue() / (double) chosen.second.intValue())) > 0.0000001) {
+                    updateStatus("Camera did not confirm the requested minimum shutter speed");
+                    AppLog.write(this, "WARNING: camera read-back did not match requested minimum shutter value");
+                }
+            } catch (Throwable readBackError) {
+                AppLog.writeException(this,
+                        "ISO Auto minimum shutter was set but could not be read back", readBackError);
             }
         } catch (Throwable error) {
-            autoMinShutterApplied = false;
+            if (!autoMinShutterApplied) {
+                previousAutoMinShutterSaved = false;
+                previousAutoMinShutterMode = null;
+                previousAutoMinShutterValue = null;
+            }
             AppLog.writeException(this, "Could not apply ISO Auto minimum shutter speed", error);
             updateStatus("ISO Auto minimum shutter setting failed - see diagnostics");
         }
