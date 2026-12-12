@@ -9,15 +9,13 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 
 final class AppLog {
     private static final String TAG = "SonyEyeFocus";
-    private static final String DIRECTORY = "SonyEyeFocus";
-    private static final String FILE_NAME = "diagnostics.txt";
-
+    private static final String DIRECTORY = "LOG";
+    private static final String FILE_NAME = "log.txt";
     private static boolean crashHandlerInstalled;
 
     private AppLog() {}
@@ -40,34 +38,45 @@ final class AppLog {
             }
         });
         crashHandlerInstalled = true;
-        write(appContext, "Crash logging enabled; app-private diagnostics file="
-                + filePath(appContext));
+        write(appContext, "Crash logging enabled; diagnostic log=" + filePath(appContext));
     }
 
+    /** Appends directly to /sdcard/LOG/log.txt, syncing each write like Darkroom. */
     static synchronized void write(Context context, String message) {
-        String line = System.currentTimeMillis() + " " + message;
         Log.i(TAG, message);
-        File file = getFile(context);
+        File file = getFile();
         if (file == null) {
-            Log.e(TAG, "Cannot resolve app-private diagnostics file");
+            Log.e(TAG, "Cannot resolve diagnostic log file");
             return;
         }
-        OutputStreamWriter writer = null;
+        FileOutputStream output = null;
         try {
-            File parent = file.getParentFile();
-            if (parent != null && !parent.exists() && !parent.mkdirs() && !parent.exists()) {
-                throw new IllegalStateException("Cannot create private files directory: " + parent);
-            }
-            writer = new OutputStreamWriter(new FileOutputStream(file, true), "UTF-8");
-            writer.write(line);
-            writer.write("\n");
-            writer.flush();
+            output = new FileOutputStream(file, true);
+            output.write((System.currentTimeMillis() + " " + message + "\n").getBytes("UTF-8"));
+            output.flush();
+            output.getFD().sync();
         } catch (Exception error) {
-            Log.e(TAG, "Cannot write diagnostic log at " + file.getAbsolutePath(), error);
+            Log.e(TAG, "Cannot append diagnostic log at " + file.getAbsolutePath(), error);
+            writePrivateFallback(context, "EXTERNAL LOG WRITE FAILED: " + error
+                    + "\nOriginal message: " + message);
         } finally {
-            if (writer != null) {
-                try { writer.close(); } catch (Exception ignored) {}
-            }
+            if (output != null) try { output.close(); } catch (Exception ignored) {}
+        }
+    }
+
+    private static void writePrivateFallback(Context context, String message) {
+        File file = getPrivateFile(context);
+        if (file == null) return;
+        FileOutputStream output = null;
+        try {
+            output = new FileOutputStream(file, true);
+            output.write((System.currentTimeMillis() + " " + message + "\n").getBytes("UTF-8"));
+            output.flush();
+            output.getFD().sync();
+        } catch (Exception error) {
+            Log.e(TAG, "Private diagnostic fallback also failed", error);
+        } finally {
+            if (output != null) try { output.close(); } catch (Exception ignored) {}
         }
     }
 
@@ -78,83 +87,57 @@ final class AppLog {
     }
 
     static synchronized String readAll(Context context) {
-        File file = getFile(context);
+        File file = getFile();
+        if (file == null || !file.exists()) file = getPrivateFile(context);
         if (file == null || !file.exists()) return "No diagnostic log has been created yet.";
         StringBuilder text = new StringBuilder();
         BufferedReader reader = null;
         try {
             reader = new BufferedReader(new InputStreamReader(new FileInputStream(file), "UTF-8"));
             String line;
-            while ((line = reader.readLine()) != null) {
-                text.append(line).append('\n');
-            }
+            while ((line = reader.readLine()) != null) text.append(line).append('\n');
         } catch (Exception error) {
             text.append("Unable to read log: ").append(error.toString());
         } finally {
-            if (reader != null) {
-                try { reader.close(); } catch (Exception ignored) {}
-            }
+            if (reader != null) try { reader.close(); } catch (Exception ignored) {}
         }
         return text.toString();
     }
 
-    static synchronized String exportCopy(Context context) {
-        File source = getFile(context);
-        if (source == null || !source.exists()) return "diagnostic log is not available";
-        FileOutputStream output = null;
-        FileInputStream input = null;
-        try {
-            // Match the working Darkroom implementation exactly: do not gate access on
-            // getExternalStorageState(). Some legacy Sony runtimes report a non-mounted
-            // state even though the shared storage path is writable.
-            File externalRoot = Environment.getExternalStorageDirectory();
-            if (externalRoot == null) {
-                return "external storage root is null; state="
-                        + Environment.getExternalStorageState()
-                        + "; private log=" + source.getAbsolutePath();
-            }
-            File exportDirectory = new File(externalRoot, DIRECTORY);
-            if (!exportDirectory.isDirectory() && !exportDirectory.mkdirs()
-                    && !exportDirectory.isDirectory()) {
-                return "cannot create export folder " + exportDirectory.getAbsolutePath()
-                        + "; exists=" + exportDirectory.exists()
-                        + "; writable-root=" + externalRoot.canWrite()
-                        + "; state=" + Environment.getExternalStorageState()
-                        + "; private log=" + source.getAbsolutePath();
-            }
+    static String filePath(Context context) {
+        File file = getFile();
+        if (file != null) return file.getAbsolutePath();
+        File fallback = getPrivateFile(context);
+        return fallback == null ? "diagnostic storage unavailable"
+                : "SHARED STORAGE FAILED; private fallback: " + fallback.getAbsolutePath();
+    }
 
-            File copy = new File(exportDirectory,
-                    "diagnostics-export-" + System.currentTimeMillis() + ".txt");
-            input = new FileInputStream(source);
-            output = new FileOutputStream(copy);
-            byte[] buffer = new byte[4096];
-            int read;
-            while ((read = input.read(buffer)) != -1) output.write(buffer, 0, read);
-            output.flush();
-            output.getFD().sync();
-            return copy.getAbsolutePath();
-        } catch (Exception error) {
-            Log.e(TAG, "Cannot export diagnostic log", error);
-            return "export failed: " + error.toString()
-                    + "; log retained at " + source.getAbsolutePath();
-        } finally {
-            if (input != null) try { input.close(); } catch (Exception ignored) {}
-            if (output != null) try { output.close(); } catch (Exception ignored) {}
+    private static File getFile() {
+        try {
+            File root = Environment.getExternalStorageDirectory();
+            if (root == null) throw new IllegalStateException("external storage root is null");
+            File directory = new File(root, DIRECTORY);
+            if (!directory.isDirectory() && !directory.mkdirs() && !directory.isDirectory()) {
+                throw new IllegalStateException("Cannot create " + directory
+                        + "; rootExists=" + root.exists()
+                        + "; rootDirectory=" + root.isDirectory()
+                        + "; rootWritable=" + root.canWrite()
+                        + "; storageState=" + Environment.getExternalStorageState());
+            }
+            return new File(directory, FILE_NAME);
+        } catch (Throwable error) {
+            Log.e(TAG, "Cannot prepare shared diagnostic log", error);
+            return null;
         }
     }
 
-    static String filePath(Context context) {
-        File file = getFile(context);
-        return file == null ? "app-private storage unavailable" : file.getAbsolutePath();
-    }
-
-    private static File getFile(Context context) {
+    private static File getPrivateFile(Context context) {
         try {
             if (context == null) return null;
             File directory = context.getFilesDir();
             if (directory == null) return null;
             if (!directory.exists() && !directory.mkdirs() && !directory.exists()) return null;
-            return new File(directory, FILE_NAME);
+            return new File(directory, "diagnostics-private-fallback.txt");
         } catch (Throwable ignored) {
             return null;
         }
