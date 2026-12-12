@@ -167,7 +167,7 @@ public final class DiagnosticActivity extends Activity implements SurfaceHolder.
         footer.setTextColor(Color.LTGRAY);
         footer.setTextSize(12);
         footer.setPadding(12, 5, 12, 5);
-        footer.setText("ENTER: test magnification   DELETE: return\nAuto-saved log: " + AppLog.filePath());
+        footer.setText("ENTER: export .txt   S2: test magnification   DELETE: return\nAuto-saved log: " + AppLog.filePath());
         root.addView(footer, new LinearLayout.LayoutParams(-1, 38));
 
         setContentView(root);
@@ -357,8 +357,9 @@ public final class DiagnosticActivity extends Activity implements SurfaceHolder.
                 log("Document picker unavailable: " + error);
             }
         }
-        Toast.makeText(this, "Log is already saved at: " + AppLog.filePath(), Toast.LENGTH_LONG).show();
-        log("Export picker unavailable on this Android version; use auto-saved log: " + AppLog.filePath());
+        String savedPath = AppLog.exportCopy();
+        Toast.makeText(this, "Log copy: " + savedPath, Toast.LENGTH_LONG).show();
+        log("Diagnostic log snapshot saved: " + savedPath);
     }
 
     @Override
@@ -409,6 +410,10 @@ public final class DiagnosticActivity extends Activity implements SurfaceHolder.
         int code = scan(event);
         if (code == ScalarInput.ISV_KEY_ENTER || keyCode == KeyEvent.KEYCODE_ENTER
                 || keyCode == KeyEvent.KEYCODE_DPAD_CENTER) {
+            if (event.getRepeatCount() == 0) exportDiagnostics();
+            return true;
+        }
+        if (code == ScalarInput.ISV_KEY_S2 || keyCode == KeyEvent.KEYCODE_CAMERA) {
             if (event.getRepeatCount() == 0) testMagnification();
             return true;
         }

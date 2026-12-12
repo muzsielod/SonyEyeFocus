@@ -69,6 +69,26 @@ final class AppLog {
         return text.toString();
     }
 
+    static synchronized String exportCopy() {
+        File source = getFile();
+        if (source == null) return "external storage unavailable";
+        File copy = new File(source.getParentFile(), "diagnostics-export-" + System.currentTimeMillis() + ".txt");
+        FileOutputStream output = null;
+        try {
+            File parent = copy.getParentFile();
+            if (parent != null && !parent.exists() && !parent.mkdirs()) return "could not create log directory";
+            output = new FileOutputStream(copy);
+            output.write(readAll().getBytes("UTF-8"));
+            output.flush();
+            return copy.getAbsolutePath();
+        } catch (Exception error) {
+            Log.w(TAG, "Cannot export diagnostic log", error);
+            return "export failed: " + error.toString();
+        } finally {
+            if (output != null) try { output.close(); } catch (Exception ignored) {}
+        }
+    }
+
     static String filePath() {
         File file = getFile();
         return file == null ? "external storage unavailable" : file.getAbsolutePath();
