@@ -155,6 +155,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private volatile int captureRequestSequence;
     private int queuedShutterPresses;
     private Runnable nextShutterCapture;
+    private Runnable pendingCaptureAfterMagnificationStop;
+    private Runnable magnificationStopTimeout;
     private long nextCaptureAllowedAt;
     private static final long SHUTTER_PREVIEW_SETTLE_MS = 1200L;
     private Runnable previewSequenceRestart;
@@ -202,6 +204,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             long now = SystemClock.uptimeMillis();
             if (!shutterSequenceActive && eyeLossHoldSeconds > 0 && lastEyeSeenAt > 0
                     && now - lastEyeSeenAt > eyeLossHoldSeconds * 1000L) {
+                if (magnified || magnificationRequestPending) {
+                    stopHalfPressMagnification("Eye lost for " + eyeLossHoldSeconds + "s - full frame");
+                }
                 currentEye = null;
                 leftEyePoint = null;
                 rightEyePoint = null;
@@ -290,7 +295,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             handler.post(new Runnable() {
                 public void run() {
                     if (source != cameraEx) return;
-                    if (enabled && (!halfPressMagnificationEnabled || !halfShutterHeld
+                    if (enabled && ((halfPressMagnificationEnabled && !halfShutterHeld)
                             || capturing || shutterSequenceActive || cameraMenuOpen)) {
                         try { source.stopPreviewMagnification(); } catch (Throwable ignored) {}
                         clearMagnificationState();
@@ -308,17 +313,32 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     }
                     updateMagnifierLimit();
                     updateEyeOverlay();
+                    if (!enabled && pendingCaptureAfterMagnificationStop != null) {
+                        final Runnable pendingCapture = pendingCaptureAfterMagnificationStop;
+                        pendingCaptureAfterMagnificationStop = null;
+                        if (magnificationStopTimeout != null) {
+                            handler.removeCallbacks(magnificationStopTimeout);
+                            magnificationStopTimeout = null;
+                        }
+                        AppLog.write(LiveViewActivity.this,
+                                "Native magnification-off callback received; capture can proceed");
+                        handler.postDelayed(pendingCapture, 150L);
+                    }
                     if (enabled) {
                         AppLog.write(LiveViewActivity.this,
-                                "Half-press native magnification confirmed: level=" + level
+                                (halfPressMagnificationEnabled ? "Half-press" : "Automatic")
+                                        + " native eye magnification confirmed: level=" + level
                                         + " factor=" + factor + " center=("
                                         + magnifierX + "," + magnifierY + ")");
-                        updateStatus("Half-press focus assist active");
+                        updateStatus(halfPressMagnificationEnabled
+                                ? "Half-press focus assist active" : "Automatic eye tracking active");
                     } else {
                         magnificationEye = null;
-                        updateStatus(halfShutterHeld
+                        updateStatus(halfPressMagnificationEnabled && halfShutterHeld
                                 ? "Half-press held - waiting for eye"
-                                : "Full frame - release focus assist");
+                                : (halfPressMagnificationEnabled
+                                    ? "Full frame - half-press to magnify"
+                                    : "Automatic eye magnification ready"));
                     }
                 }
             });
@@ -1075,8 +1095,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         }
 
         currentEye = new Point(eye.x, eye.y);
-        if (halfShutterHeld && halfPressMagnificationEnabled) {
-            updateHalfPressMagnification(currentEye);
+        if (!halfPressMagnificationEnabled || halfShutterHeld) {
+            updateEyeMagnification(currentEye);
         }
         lastEyeSeenAt = SystemClock.uptimeMillis();
         updateEyeOverlay();
@@ -1295,6 +1315,39 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             }
         };
 
+        // CameraEx magnification is asynchronous on this body. Wait for the
+        // native full-frame callback before asking the camera to expose a still.
+        if ((magnified || magnificationRequestPending) && cameraEx != null) {
+            pendingCaptureAfterMagnificationStop = takePictureRequest;
+            magnificationStopTimeout = new Runnable() {
+                public void run() {
+                    final Runnable pendingCapture = pendingCaptureAfterMagnificationStop;
+                    if (pendingCapture == null) return;
+                    pendingCaptureAfterMagnificationStop = null;
+                    magnificationStopTimeout = null;
+                    clearMagnificationState();
+                    AppLog.write(LiveViewActivity.this,
+                            "Magnification-off callback not received within 900ms; continuing capture fallback");
+                    handler.postDelayed(pendingCapture, 150L);
+                }
+            };
+            handler.postDelayed(magnificationStopTimeout, 900L);
+            try {
+                AppLog.write(this,
+                        "Requesting native magnification stop; waiting for disabled callback before capture");
+                cameraEx.stopPreviewMagnification();
+            } catch (Throwable error) {
+                handler.removeCallbacks(magnificationStopTimeout);
+                magnificationStopTimeout = null;
+                pendingCaptureAfterMagnificationStop = null;
+                clearMagnificationState();
+                AppLog.write(this, "Native magnification stop failed; continuing capture: " + error);
+                handler.postDelayed(takePictureRequest, 150L);
+            }
+        } else {
+            clearMagnificationState();
+            takePictureRequest.run();
+        }
     }
 
     private void scheduleNextShutterCapture() {
@@ -1333,7 +1386,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private void requestShutterCapture() {
-        stopHalfPressMagnification("Full shutter pressed - return to full-frame capture");
+        // Leave native magnification state intact here. capture() waits for Sony's
+        // magnification-off callback before issuing the still-image request.
         shutterSequenceActive = true;
         long remaining = nextCaptureAllowedAt - SystemClock.uptimeMillis();
         if (capturing || !previewStarted || remaining > 0L) {
@@ -1371,6 +1425,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         shutterHeld = false;
         shutterSequenceActive = false;
         queuedShutterPresses = 0;
+        if (magnificationStopTimeout != null) handler.removeCallbacks(magnificationStopTimeout);
+        magnificationStopTimeout = null;
+        pendingCaptureAfterMagnificationStop = null;
         stopSonyPreviewReader();
         if (cameraEx != null) {
             stopHalfPressMagnification("Camera released");
@@ -1648,8 +1705,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 ? Math.max(0, 1000 - (100000 / magnificationFactor)) : 0;
     }
 
-    private void updateHalfPressMagnification(Point eye) {
-        if (!halfPressMagnificationEnabled || !halfShutterHeld || cameraEx == null
+    private void updateEyeMagnification(Point eye) {
+        if ((halfPressMagnificationEnabled && !halfShutterHeld) || cameraEx == null
                 || !previewStarted || capturing || shutterSequenceActive || cameraMenuOpen
                 || eye == null || magnificationRequestPending) return;
 
@@ -1686,7 +1743,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private void setMagnificationAtLevel(int level, int x, int y) {
-        if (cameraEx == null || !halfPressMagnificationEnabled || !halfShutterHeld
+        if (cameraEx == null || (halfPressMagnificationEnabled && !halfShutterHeld)
                 || capturing || shutterSequenceActive || cameraMenuOpen) return;
         int factor = ratioForLevel(level);
         int limit = Math.max(0, 1000 - (100000 / factor));
@@ -1703,7 +1760,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             magnifierY = nextY;
             magnificationEye = copyPoint(currentEye);
             lastMagnifierUpdateAt = SystemClock.uptimeMillis();
-            AppLog.write(this, "Half-press eye magnification request level=" + level
+            AppLog.write(this, (halfPressMagnificationEnabled ? "Half-press" : "Automatic")
+                    + " eye magnification request level=" + level
                     + " factor=" + factor + " center=(" + nextX + "," + nextY + ")");
         } catch (Throwable error) {
             magnificationRequestPending = false;
@@ -1750,11 +1808,11 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             AppLog.write(this, "Half-shutter press detected via " + source
                     + "; momentary eye magnification=" + halfPressMagnificationEnabled);
             if (halfPressMagnificationEnabled && currentEye != null) {
-                updateHalfPressMagnification(currentEye);
+                updateEyeMagnification(currentEye);
             } else if (halfPressMagnificationEnabled) {
                 updateStatus("Half-press held - waiting for face/eye detection");
             }
-        } else {
+        } else if (halfPressMagnificationEnabled) {
             stopHalfPressMagnification("Half-shutter released - full-frame preview");
         }
     }
