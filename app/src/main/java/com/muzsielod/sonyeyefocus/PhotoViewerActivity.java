@@ -163,6 +163,7 @@ public final class PhotoViewerActivity extends Activity {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        SonyAppInfo.notifyShooting(this);
         // The PLAY press that opened this Activity may still be held. Seed the
         // edge detector from the current state so it only closes on a new press.
         polledPlaybackKeyPressed = isPlaybackKeyPressed();
@@ -205,7 +206,8 @@ public final class PhotoViewerActivity extends Activity {
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
-        if (isKey(event, ScalarInput.ISV_KEY_PLAY, KeyEvent.KEYCODE_MEDIA_PLAY)
+        if (event.getScanCode() == SonyAppInfo.SCAN_CODE_PLAYBACK
+                || isKey(event, ScalarInput.ISV_KEY_PLAY, KeyEvent.KEYCODE_MEDIA_PLAY)
                 || isKey(event, ScalarInput.ISV_KEY_IR_PLAY, -1)
                 || isKey(event, ScalarInput.ISV_KEY_PREVIEW, -1)
                 || event.getKeyCode() == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
