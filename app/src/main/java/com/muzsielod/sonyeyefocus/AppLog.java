@@ -18,7 +18,28 @@ final class AppLog {
     private static final String DIRECTORY = "SonyEyeFocus";
     private static final String FILE_NAME = "diagnostics.txt";
 
+    private static boolean crashHandlerInstalled;
+
     private AppLog() {}
+
+    static synchronized void installCrashHandler(final Context context) {
+        if (crashHandlerInstalled) return;
+        final Thread.UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
+            public void uncaughtException(Thread thread, Throwable error) {
+                try {
+                    writeException(context, "UNCAUGHT EXCEPTION on thread "
+                            + (thread == null ? "unknown" : thread.getName()), error);
+                } catch (Throwable loggingError) {
+                    Log.e(TAG, "Failed to persist uncaught exception", loggingError);
+                }
+                if (previous != null) previous.uncaughtException(thread, error);
+                else error.printStackTrace();
+            }
+        });
+        crashHandlerInstalled = true;
+        write(context, "Crash logging enabled; uncaught exceptions will be included in diagnostics.txt");
+    }
 
     static synchronized void write(Context context, String message) {
         String line = System.currentTimeMillis() + " " + message;
