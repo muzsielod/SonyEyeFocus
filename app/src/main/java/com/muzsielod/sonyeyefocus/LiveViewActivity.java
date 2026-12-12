@@ -31,9 +31,15 @@ import com.sony.scalar.meta.FaceInfo;
 import com.sony.scalar.sysutil.KeyStatus;
 import com.sony.scalar.sysutil.ScalarInput;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 
 public final class LiveViewActivity extends Activity implements SurfaceHolder.Callback {
     private static final long SHARPNESS_SAMPLE_INTERVAL_MS = 180L;
@@ -42,11 +48,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private static final float MIN_SHARPNESS_SCORE = 35.0f;
     private static final float SHARP_RELATIVE_THRESHOLD = 0.90f;
 
-    // Sony ScalarInput exposes multiple AF/MF controls across camera generations.
-    // Besides the generic AF/MF and combined AEL/AFMF codes, the original A7-style
-    // body/switch-lever button is reported as BODY_AFMF (590), SLI_AF_MF (596),
-    // or SLI_AF_MF_AEL (589), depending on the lever position/body firmware.
-    private static final int[] AF_MF_INPUT_CODES = { 533, 638, 590, 596, 589 };
+    // Sony exposes several AF/MF controls; discover which ones the ILCE-7
+    // actually reports at runtime instead of assuming every body uses the same code.
+    private static final int[] AF_MF_INPUT_CODES = { 533, 638, 590, 596, 589, 597 };
 
     /** Per-eye sharpness history, updated from preview frames. */
     private static final class SharpnessMeter {
@@ -141,6 +145,11 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private boolean photoReviewReturnPending;
     private boolean polledPlaybackKeyPressed;
     private boolean polledAfMfPressed;
+    private final ArrayList<Integer> scalarProbeCodes = new ArrayList<Integer>();
+    private final Map<Integer, String> scalarProbeNames = new HashMap<Integer, String>();
+    private final Map<Integer, Boolean> scalarProbeStates = new HashMap<Integer, Boolean>();
+    private boolean scalarProbeReady;
+    private String lastInputTrace = "";
     private volatile int captureRequestSequence;
     private int queuedShutterPresses;
     private Runnable nextShutterCapture;
@@ -438,6 +447,12 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         polledAfMfPressed = isAfMfPressed();
         handler.removeCallbacks(playbackKeyMonitor);
         handler.postDelayed(playbackKeyMonitor, 80L);
+        handler.removeCallbacks(scalarKeyProbeMonitor);
+        scalarProbeReady = false;
+        scalarProbeCodes.clear();
+        scalarProbeNames.clear();
+        scalarProbeStates.clear();
+        handler.postDelayed(scalarKeyProbeMonitor, 180L);
         handler.removeCallbacks(captureKeyMonitor);
         handler.postDelayed(captureKeyMonitor, 80L);
         if (surfaceHolder != null && surfaceHolder.getSurface() != null
@@ -452,6 +467,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         handler.removeCallbacks(lossMonitor);
         handler.removeCallbacks(captureKeyMonitor);
         handler.removeCallbacks(playbackKeyMonitor);
+        handler.removeCallbacks(scalarKeyProbeMonitor);
         polledPlaybackKeyPressed = false;
         polledAfMfPressed = false;
         releaseCamera();
@@ -1793,8 +1809,10 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         final String controls = shutterSequenceActive
                 ? "SHUTTER: photo  |  HOLD: burst  |  RELEASE: stop"
                 : "FN Auto  AF/MF Focus  ENTER Track  PLAY Photo  SHUTTER Shoot";
+        final String controlsOrInput = lastInputTrace.length() == 0
+                ? controls : "INPUT " + lastInputTrace;
         final String text = message + "\n" + focusText + "  " + holdText
-                + "  |  " + previewText + "\n" + controls;
+                + "  |  " + previewText + "\n" + controlsOrInput;
         if (statusView != null) statusView.setText(text);
     }
 
@@ -1820,8 +1838,133 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         for (int i = 0; i < AF_MF_INPUT_CODES.length; i++) {
             if (isKey(event, AF_MF_INPUT_CODES[i], -1)) return true;
         }
-        return false;
+        return isAfMfInputCode(event.getScanCode()) || isAfMfInputCode(event.getKeyCode());
     }
+
+    private boolean isAfMfInputCode(int code) {
+        for (int i = 0; i < AF_MF_INPUT_CODES.length; i++) {
+            if (AF_MF_INPUT_CODES[i] == code) return true;
+        }
+        return isAfMfInputName(scalarProbeNames.get(Integer.valueOf(code)));
+    }
+
+    private boolean isAfMfInputName(String name) {
+        return name != null && (name.indexOf("ISV_KEY_AFMF") >= 0
+                || name.indexOf("ISV_KEY_AEL_AFMF") >= 0
+                || name.indexOf("ISV_KEY_BODY_AFMF") >= 0
+                || name.indexOf("ISV_KEY_SLI_AF_MF") >= 0
+                || name.indexOf("ISV_KEY_AF_MF_MODE") >= 0);
+    }
+
+    /** Discover the physical keys exposed by this specific camera and firmware. */
+    private void discoverScalarKeys() {
+        scalarProbeReady = true;
+        TreeMap<Integer, StringBuilder> discovered = new TreeMap<Integer, StringBuilder>();
+        try {
+            Field[] fields = ScalarInput.class.getFields();
+            for (int i = 0; i < fields.length; i++) {
+                Field field = fields[i];
+                String name = field.getName();
+                if (!name.startsWith("ISV_KEY_") || "ISV_KEY_UNKNOWN".equals(name)
+                        || field.getType() != Integer.TYPE
+                        || !Modifier.isStatic(field.getModifiers())) continue;
+                int code = field.getInt(null);
+                Integer key = Integer.valueOf(code);
+                StringBuilder names = discovered.get(key);
+                if (names == null) {
+                    names = new StringBuilder();
+                    discovered.put(key, names);
+                } else {
+                    names.append(",");
+                }
+                names.append(name);
+            }
+        } catch (Throwable error) {
+            AppLog.writeException(this, "ScalarInput capability discovery failed", error);
+            return;
+        }
+
+        StringBuilder afCandidates = new StringBuilder();
+        int validCount = 0;
+        for (Map.Entry<Integer, StringBuilder> entry : discovered.entrySet()) {
+            int code = entry.getKey().intValue();
+            String name = entry.getValue().toString();
+            KeyStatus status = null;
+            try {
+                status = ScalarInput.getKeyStatus(code);
+            } catch (Throwable ignored) {
+            }
+            if (status == null || status.valid != ScalarInput.VALID) continue;
+
+            scalarProbeCodes.add(Integer.valueOf(code));
+            scalarProbeNames.put(Integer.valueOf(code), name);
+            if (status.status == ScalarInput.STATUS_ON) {
+                scalarProbeStates.put(Integer.valueOf(code), Boolean.TRUE);
+            } else if (status.status == ScalarInput.STATUS_OFF) {
+                scalarProbeStates.put(Integer.valueOf(code), Boolean.FALSE);
+            }
+            validCount++;
+            if (isAfMfInputName(name)) {
+                if (afCandidates.length() > 0) afCandidates.append(" | ");
+                afCandidates.append(name).append("=").append(code)
+                        .append(status.status == ScalarInput.STATUS_ON ? "(ON)" : "(OFF)");
+            }
+        }
+        AppLog.write(this, "ScalarInput hardware probe ready: validKeys=" + validCount
+                + " AF/MF candidates=" + (afCandidates.length() == 0 ? "none reported valid" : afCandidates));
+    }
+
+    private void handleScalarKeyTransition(int code, boolean down) {
+        String name = scalarProbeNames.get(Integer.valueOf(code));
+        if (name == null) name = "UNKNOWN";
+        lastInputTrace = (down ? "DOWN " : "UP ") + name + " #" + code;
+        AppLog.write(this, "ScalarInput key transition: " + lastInputTrace);
+        if (isAfMfInputName(name)) {
+            if (down) {
+                if (!polledAfMfPressed) {
+                    polledAfMfPressed = true;
+                    if (!photoViewerOpening && !cameraMenuOpen && !capturing
+                            && !shutterSequenceActive && cameraEx != null && previewStarted) {
+                        AppLog.write(this, "AF/MF input confirmed from discovered key "
+                                + name + " (#" + code + "); requesting focus-area magnification");
+                        jumpToFocusedArea();
+                    } else {
+                        AppLog.write(this, "AF/MF input discovered, but Live View is not ready to magnify");
+                    }
+                }
+            } else {
+                polledAfMfPressed = false;
+            }
+        }
+        updateStatus(lastStatusMessage);
+    }
+
+    private final Runnable scalarKeyProbeMonitor = new Runnable() {
+        public void run() {
+            if (!resumed || isFinishing()) return;
+            if (!scalarProbeReady) discoverScalarKeys();
+            for (int i = 0; i < scalarProbeCodes.size(); i++) {
+                Integer key = scalarProbeCodes.get(i);
+                KeyStatus status = null;
+                try {
+                    status = ScalarInput.getKeyStatus(key.intValue());
+                } catch (Throwable ignored) {
+                }
+                if (status == null || status.valid != ScalarInput.VALID
+                        || (status.status != ScalarInput.STATUS_ON
+                        && status.status != ScalarInput.STATUS_OFF)) continue;
+                boolean down = status.status == ScalarInput.STATUS_ON;
+                Boolean previous = scalarProbeStates.get(key);
+                if (previous == null) {
+                    scalarProbeStates.put(key, Boolean.valueOf(down));
+                } else if (previous.booleanValue() != down) {
+                    scalarProbeStates.put(key, Boolean.valueOf(down));
+                    handleScalarKeyTransition(key.intValue(), down);
+                }
+            }
+            handler.postDelayed(this, 100L);
+        }
+    };
 
     private int getPressedAfMfInputCode() {
         for (int i = 0; i < AF_MF_INPUT_CODES.length; i++) {
@@ -1878,18 +2021,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 openPhotoViewer();
             }
 
-            int afMfCode = getPressedAfMfInputCode();
-            boolean afMfPressed = afMfCode >= 0;
-            if (afMfPressed && !polledAfMfPressed && !photoViewerOpening
-                    && !cameraMenuOpen && !capturing && !shutterSequenceActive) {
-                AppLog.write(LiveViewActivity.this,
-                        "AF/MF detected through ScalarInput polling; code=" + afMfCode
-                                + "; jumping to focused area");
-                jumpToFocusedArea();
-            }
-
             polledPlaybackKeyPressed = pressed;
-            polledAfMfPressed = afMfPressed;
             handler.postDelayed(this, 80L);
         }
     };
@@ -1935,8 +2067,26 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         }
     }
 
+    private void traceRawKeyEvent(KeyEvent event) {
+        if (event == null || event.getRepeatCount() != 0) return;
+        int scanCode = event.getScanCode();
+        int keyCode = event.getKeyCode();
+        String name = scalarProbeNames.get(Integer.valueOf(scanCode));
+        if (name == null) name = scalarProbeNames.get(Integer.valueOf(keyCode));
+        String action = event.getAction() == KeyEvent.ACTION_DOWN ? "DOWN" : "UP";
+        lastInputTrace = "EVENT " + action + " key=" + keyCode + " scan=" + scanCode
+                + (name == null ? "" : " " + name);
+        AppLog.write(this, "Android KeyEvent " + action + " keyCode=" + keyCode
+                + " scanCode=" + scanCode + " repeat=" + event.getRepeatCount()
+                + (name == null ? "" : " name=" + name));
+        updateStatus(lastStatusMessage);
+    }
+
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event != null && event.getAction() != KeyEvent.ACTION_MULTIPLE) {
+            traceRawKeyEvent(event);
+        }
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
             if (isKey(event, ScalarInput.ISV_KEY_MENU, KeyEvent.KEYCODE_MENU)
                     || isKey(event, ScalarInput.ISV_KEY_SK1, -1)
