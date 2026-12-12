@@ -515,7 +515,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 AppLog.write(this, "CameraEx face detection start failed: " + error);
             }
             handler.removeCallbacks(previewSequenceFallback);
-            if (previewLumaSupported && detectionMode != EyeFocusSettings.DETECT_PET) {
+            if (previewLumaSupported && detectionMode == EyeFocusSettings.DETECT_HUMAN) {
                 handler.postDelayed(previewSequenceFallback, 1600L);
             } else {
                 startSonyPreviewReader();
@@ -1114,7 +1114,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                         cameraEx.startFaceDetection(5);
                         faceDetectionStarted = true;
                         handler.removeCallbacks(previewSequenceFallback);
-                        if (previewLumaSupported) handler.postDelayed(previewSequenceFallback, 1600L);
+                        if (previewLumaSupported && detectionMode == EyeFocusSettings.DETECT_HUMAN)
+                            handler.postDelayed(previewSequenceFallback, 1600L);
                         else startSonyPreviewReader();
                         AppLog.write(LiveViewActivity.this, "Preview and face detection restarted after capture");
                         updateStatus("Capture requested - live view resumed");
@@ -1134,7 +1135,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 normalCamera.setPreviewCallback(previewLumaSupported ? sharpnessPreviewCallback : null);
                 normalCamera.startPreview();
                 previewStarted = true;
-                if (previewLumaSupported) handler.postDelayed(previewSequenceFallback, 1600L);
+                if (previewLumaSupported && detectionMode == EyeFocusSettings.DETECT_HUMAN)
+                    handler.postDelayed(previewSequenceFallback, 1600L);
                 else startSonyPreviewReader();
             } catch (Throwable ignored) {}
         }
