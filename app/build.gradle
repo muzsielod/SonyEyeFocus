@@ -1,0 +1,29 @@
+apply plugin: 'com.android.application'
+
+android {
+    compileSdkVersion 25
+    buildToolsVersion "28.0.3"
+
+    defaultConfig {
+        applicationId "com.muzsielod.sonyeyefocus"
+        minSdkVersion 10
+        targetSdkVersion 10
+        versionCode 18
+        versionName "0.9.7-continuous-shooting"
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_6
+        targetCompatibility JavaVersion.VERSION_1_6
+    }
+
+    lintOptions {
+        abortOnError false
+    }
+}
+
+dependencies {
+    // The framework supplies MediaManager/ImageInfo; Sony APIs come from camera runtime.
+    compile 'com.github.ma1co.OpenMemories-Framework:framework:-SNAPSHOT'
+    compileOnly 'com.github.ma1co.OpenMemories-Framework:stubs:-SNAPSHOT'
+}

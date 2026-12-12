@@ -1,0 +1,186 @@
+package com.muzsielod.sonyeyefocus;
+
+import android.app.Activity;
+import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Matrix;
+import android.os.Bundle;
+import android.os.Handler;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.Window;
+import android.view.WindowManager;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import com.github.ma1co.openmemories.framework.ImageInfo;
+import com.github.ma1co.openmemories.framework.MediaManager;
+import com.sony.scalar.sysutil.ScalarInput;
+
+import java.io.InputStream;
+
+public final class PhotoViewerActivity extends Activity {
+    public static final String EXTRA_RETURN_TO_LIVE_VIEW = "return_to_live_view";
+
+    private final Handler handler = new Handler();
+    private ImageView imageView;
+    private TextView statusView;
+    private Bitmap previewBitmap;
+
+    @Override
+    public void onCreate(Bundle state) {
+        super.onCreate(state);
+        requestWindowFeature(Window.FEATURE_NO_TITLE);
+        getWindow().setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN,
+                WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(0xff000000);
+
+        imageView = new ImageView(this);
+        imageView.setBackgroundColor(0xff000000);
+        imageView.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        root.addView(imageView, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        statusView = new TextView(this);
+        statusView.setTextColor(0xffffffff);
+        statusView.setTextSize(15);
+        statusView.setGravity(Gravity.CENTER);
+        statusView.setText("Loading latest photo preview...");
+        root.addView(statusView, new LinearLayout.LayoutParams(-1, 44));
+        setContentView(root);
+
+        loadLatestPhoto();
+    }
+
+    private void loadLatestPhoto() {
+        statusView.setText("Loading latest photo preview...");
+        new Thread(new Runnable() {
+            public void run() {
+                Bitmap bitmap = null;
+                String message = null;
+                String imageName = null;
+                Cursor cursor = null;
+                InputStream previewStream = null;
+                try {
+                    MediaManager mediaManager = MediaManager.create(PhotoViewerActivity.this);
+                    cursor = mediaManager.queryNewestImages();
+                    if (cursor == null || !cursor.moveToFirst()) {
+                        throw new IllegalStateException("No captured photo was found");
+                    }
+
+                    long imageId = mediaManager.getImageId(cursor);
+                    ImageInfo imageInfo = mediaManager.getImageInfo(imageId);
+                    imageName = imageInfo.getFilename();
+                    previewStream = imageInfo.getPreviewImage();
+                    if (previewStream == null) {
+                        throw new IllegalStateException("Camera did not provide a screen-nail preview");
+                    }
+
+                    BitmapFactory.Options options = new BitmapFactory.Options();
+                    options.inPreferredConfig = Bitmap.Config.RGB_565;
+                    options.inDither = true;
+                    bitmap = BitmapFactory.decodeStream(previewStream, null, options);
+                    if (bitmap == null) {
+                        throw new IllegalStateException("Could not decode the screen-nail preview");
+                    }
+                    bitmap = orientPreview(bitmap, imageInfo.getOrientation());
+                } catch (Throwable error) {
+                    message = "Photo preview unavailable: " + error.getMessage();
+                    AppLog.writeException(PhotoViewerActivity.this,
+                            "Could not load preview through MediaManager", error);
+                } finally {
+                    if (previewStream != null) {
+                        try { previewStream.close(); } catch (Exception ignored) {}
+                    }
+                    if (cursor != null) cursor.close();
+                }
+
+                final Bitmap loadedPreview = bitmap;
+                final String loadedMessage = message;
+                final String loadedName = imageName;
+                handler.post(new Runnable() {
+                    public void run() {
+                        if (isFinishing()) {
+                            if (loadedPreview != null) loadedPreview.recycle();
+                            return;
+                        }
+                        if (loadedPreview == null) {
+                            statusView.setText(loadedMessage == null
+                                    ? "Photo preview unavailable"
+                                    : loadedMessage + "  |  PLAY / ENTER / SHUTTER / DELETE: return");
+                            return;
+                        }
+                        previewBitmap = loadedPreview;
+                        imageView.setImageBitmap(previewBitmap);
+                        statusView.setText("Latest photo preview"
+                                + (loadedName == null ? "" : "  |  " + loadedName)
+                                + "  |  PLAY / ENTER / SHUTTER / DELETE: return");
+                    }
+                });
+            }
+        }, "EyeFocusPhotoPreview").start();
+    }
+
+    private static Bitmap orientPreview(Bitmap bitmap, int orientation) {
+        int degrees = orientation == 6 ? 90 : orientation == 3 ? 180
+                : orientation == 8 ? 270 : 0;
+        if (degrees == 0) return bitmap;
+
+        Matrix matrix = new Matrix();
+        matrix.postRotate(degrees);
+        Bitmap rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.getWidth(),
+                bitmap.getHeight(), matrix, true);
+        if (rotated != bitmap) bitmap.recycle();
+        return rotated;
+    }
+
+    private void returnToCapture() {
+        AppLog.write(this, "Photo preview closed; returning to shooting activity");
+        if (getIntent().getBooleanExtra(EXTRA_RETURN_TO_LIVE_VIEW, false)) {
+            startActivity(new android.content.Intent(this, LiveViewActivity.class));
+        }
+        finish();
+    }
+
+    @Override
+    public void onBackPressed() {
+        returnToCapture();
+    }
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (isKey(event, ScalarInput.ISV_KEY_PLAY, KeyEvent.KEYCODE_MEDIA_PLAY)
+                || isKey(event, ScalarInput.ISV_KEY_IR_PLAY, -1)
+                || isKey(event, ScalarInput.ISV_KEY_PREVIEW, -1)
+                || event.getKeyCode() == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                || isKey(event, ScalarInput.ISV_KEY_DELETE, KeyEvent.KEYCODE_DEL)
+                || isKey(event, ScalarInput.ISV_KEY_SK2, -1)
+                || isKey(event, ScalarInput.ISV_KEY_ENTER, KeyEvent.KEYCODE_ENTER)
+                || event.getKeyCode() == KeyEvent.KEYCODE_DPAD_CENTER
+                || isKey(event, ScalarInput.ISV_KEY_S2, KeyEvent.KEYCODE_CAMERA)
+                || event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
+            if (event.getRepeatCount() == 0) returnToCapture();
+            return true;
+        }
+        return super.onKeyDown(keyCode, event);
+    }
+
+    private boolean isKey(KeyEvent event, int scalarCode, int androidCode) {
+        return event.getScanCode() == scalarCode || event.getKeyCode() == scalarCode
+                || (androidCode >= 0 && event.getKeyCode() == androidCode);
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (previewBitmap != null && !previewBitmap.isRecycled()) {
+            previewBitmap.recycle();
+            previewBitmap = null;
+        }
+        super.onDestroy();
+    }
+}
