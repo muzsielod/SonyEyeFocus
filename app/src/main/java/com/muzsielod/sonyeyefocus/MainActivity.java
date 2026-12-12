@@ -79,7 +79,7 @@ public final class MainActivity extends Activity {
         menu.setOrientation(LinearLayout.VERTICAL);
         String[] labels = new String[] {
                 "START LIVE VIEW", "HALF-PRESS EYE MAGNIFIER", "MAGNIFICATION LEVEL",
-                "AUTO ISO MIN SHUTTER", "EYE SELECTION", "TRACKING SENSITIVITY",
+                "MIN SHUTTER SPEED", "EYE SELECTION", "TRACKING SENSITIVITY",
                 "EYE-LOSS HOLD TIME", "VIEW LAST PHOTO", "EXIT APP"
         };
         for (int i = 0; i < labels.length; i++) {
