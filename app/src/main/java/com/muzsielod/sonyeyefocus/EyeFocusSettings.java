@@ -11,6 +11,7 @@ final class EyeFocusSettings {
     static final String EYE = "eye_selection";
     static final String SENSITIVITY = "tracking_sensitivity";
     static final String EYE_LOSS_HOLD = "eye_loss_hold_seconds";
+    static final String MIN_AUTO_ISO_SHUTTER = "min_auto_iso_shutter_denominator";
 
     static final int EYE_AUTO = 0;
     static final int EYE_LEFT = 1;
@@ -24,6 +25,9 @@ final class EyeFocusSettings {
     static final int MAG_4X = 1;
     static final int MAG_5_9X = 2;
     static final int MAG_MAX = 3;
+
+    static final int MIN_SS_AUTO = 0;
+    static final int[] MIN_SS_DENOMINATORS = { 0, 30, 60, 125, 250, 500, 1000 };
 
     private EyeFocusSettings() {}
 
@@ -41,6 +45,37 @@ final class EyeFocusSettings {
 
     static int magnificationChoice(Context context) {
         return clamp(prefs(context).getInt(MAG_CHOICE, MAG_4X), MAG_2X, MAG_MAX);
+    }
+
+    static int minAutoIsoShutterDenominator(Context context) {
+        int value = prefs(context).getInt(MIN_AUTO_ISO_SHUTTER, MIN_SS_AUTO);
+        for (int i = 0; i < MIN_SS_DENOMINATORS.length; i++) {
+            if (MIN_SS_DENOMINATORS[i] == value) return value;
+        }
+        return MIN_SS_AUTO;
+    }
+
+    static void setMinAutoIsoShutterDenominator(Context context, int value) {
+        for (int i = 0; i < MIN_SS_DENOMINATORS.length; i++) {
+            if (MIN_SS_DENOMINATORS[i] == value) {
+                prefs(context).edit().putInt(MIN_AUTO_ISO_SHUTTER, value).commit();
+                return;
+            }
+        }
+        prefs(context).edit().putInt(MIN_AUTO_ISO_SHUTTER, MIN_SS_AUTO).commit();
+    }
+
+    static String minAutoIsoShutterLabel(int denominator) {
+        return denominator <= 0 ? "AUTO" : "1/" + denominator;
+    }
+
+    static int nextMinAutoIsoShutterDenominator(int current, int direction) {
+        int index = 0;
+        for (int i = 0; i < MIN_SS_DENOMINATORS.length; i++) {
+            if (MIN_SS_DENOMINATORS[i] == current) index = i;
+        }
+        return MIN_SS_DENOMINATORS[(index + direction + MIN_SS_DENOMINATORS.length)
+                % MIN_SS_DENOMINATORS.length];
     }
 
     static int eyeSelection(Context context) {
