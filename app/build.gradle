@@ -8,8 +8,8 @@ android {
         applicationId "com.muzsielod.sonyeyefocus"
         minSdkVersion 10
         targetSdkVersion 10
-        versionCode 21
-        versionName "0.9.10-auto-magnification-capture-fix"
+        versionCode 22
+        versionName "0.9.11-auto-iso-parameter-fix"
     }
 
     compileOptions {
