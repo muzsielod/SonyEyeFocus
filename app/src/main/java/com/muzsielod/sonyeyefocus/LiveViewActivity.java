@@ -1559,11 +1559,43 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     }
 
     /**
-     * Use the eye already selected by EyeFocus (AUTO/LEFT/RIGHT). Focus scores
-     * are only a fallback when a current face callback has not produced a target;
-     * they must not override the user's eye-selection setting or use a stale eye.
+     * Prefer the current camera AF area. Android Camera.Area coordinates are
+     * normalized to -1000..1000, which is the coordinate space used by
+     * CameraEx.setPreviewMagnification. If this body/mode does not expose AF
+     * areas (e.g. manual focus), fall back to EyeFocus's current selected eye.
      */
     private Point findFocusedAreaTarget() {
+        if (normalCamera != null) {
+            try {
+                List focusAreas = normalCamera.getParameters().getFocusAreas();
+                Camera.Area bestArea = null;
+                int bestWeight = Integer.MIN_VALUE;
+                if (focusAreas != null) {
+                    for (int i = 0; i < focusAreas.size(); i++) {
+                        Object item = focusAreas.get(i);
+                        if (!(item instanceof Camera.Area)) continue;
+                        Camera.Area area = (Camera.Area) item;
+                        if (area.rect == null) continue;
+                        if (bestArea == null || area.weight > bestWeight) {
+                            bestArea = area;
+                            bestWeight = area.weight;
+                        }
+                    }
+                }
+                if (bestArea != null) {
+                    Point center = new Point(
+                            EyeFocusSettings.clamp(bestArea.rect.centerX(), -1000, 1000),
+                            EyeFocusSettings.clamp(bestArea.rect.centerY(), -1000, 1000));
+                    AppLog.write(this, "AF/MF using camera AF area rect=" + bestArea.rect
+                            + " weight=" + bestArea.weight + " center=" + center);
+                    return center;
+                }
+                AppLog.write(this, "AF/MF: camera reports no active AF areas; falling back to tracked eye");
+            } catch (Throwable error) {
+                AppLog.write(this, "AF/MF: camera AF area query unavailable; using tracked eye: " + error);
+            }
+        }
+
         Point selected = copyPoint(currentEye);
         if (selected != null) return selected;
 
@@ -1571,17 +1603,6 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         Point right = copyPoint(rightEyePoint);
         if (eyeSelection == EyeFocusSettings.EYE_LEFT && left != null) return left;
         if (eyeSelection == EyeFocusSettings.EYE_RIGHT && right != null) return right;
-
-        boolean leftMeasured = left != null && leftSharpness.available;
-        boolean rightMeasured = right != null && rightSharpness.available;
-        if (leftMeasured && rightMeasured) {
-            if (leftSharpness.good != rightSharpness.good) {
-                return copyPoint(leftSharpness.good ? left : right);
-            }
-            return copyPoint(leftSharpness.score >= rightSharpness.score ? left : right);
-        }
-        if (leftMeasured) return left;
-        if (rightMeasured) return right;
         if (left != null && right == null) return left;
         if (right != null && left == null) return right;
         return null;
@@ -1607,10 +1628,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             return;
         }
 
-        // AF/MF recentres the magnifier on the selected eye without disabling
-        // the normal tracking loop. If automatic zoom is OFF, leave the position
-        // parked; otherwise subsequent face callbacks continue to follow the eye.
-        manualOverride = !runtimeAutoEnabled;
+        // AF/MF is an explicit focus-area jump. Hold the camera's AF point in
+        // the magnifier until ENTER resumes face/eye tracking.
+        manualOverride = true;
         currentEye = copyPoint(target);
         sharpnessEye = copyPoint(target);
         smoothedEye = copyPoint(target);
@@ -1627,9 +1647,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         }
 
         updateEyeOverlay();
-        updateStatus(runtimeAutoEnabled
-                ? "Focused eye magnified - tracking active"
-                : "Focused eye magnified - position held");
+        updateStatus("AF area magnified - ENTER resumes eye tracking");
     }
 
     private void updateEyeOverlay() {
