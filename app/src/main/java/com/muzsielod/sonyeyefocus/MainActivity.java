@@ -105,7 +105,8 @@ public final class MainActivity extends Activity {
     private void renderMenu() {
         for (int i = 0; i < rows.length; i++) {
             String value = "";
-            if (i == 1) value = EyeFocusSettings.halfPressMagnification(this) ? "   ON" : "   OFF";
+            if (i == 1) value = EyeFocusSettings.halfPressMagnification(this)
+                    ? "   ON (HALF-PRESS ONLY)" : "   OFF (AUTO MAGNIFY)";
             if (i == 2) value = "   " + EyeFocusSettings.magnificationLabel(EyeFocusSettings.magnificationChoice(this));
             if (i == 3) value = "   " + EyeFocusSettings.minAutoIsoShutterLabel(
                     EyeFocusSettings.minAutoIsoShutterDenominator(this));
@@ -115,7 +116,7 @@ public final class MainActivity extends Activity {
             String label;
             switch (i) {
                 case 0: label = "START LIVE VIEW"; break;
-                case 1: label = "HALF-PRESS EYE MAGNIFIER" + value; break;
+                case 1: label = "HALF-PRESS-ONLY MODE" + value; break;
                 case 2: label = "MAGNIFICATION LEVEL" + value; break;
                 case 3: label = "AUTO ISO MIN SHUTTER" + value; break;
                 case 4: label = "EYE SELECTION" + value; break;
