@@ -134,6 +134,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private boolean photoViewerOpening;
     private boolean photoReviewReturnPending;
     private boolean polledPlaybackKeyPressed;
+    private boolean polledAfMfPressed;
     private volatile int captureRequestSequence;
     private int queuedShutterPresses;
     private Runnable nextShutterCapture;
@@ -362,9 +363,11 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
         statusView = new TextView(this);
         statusView.setTextColor(Color.WHITE);
-        statusView.setTextSize(15);
+        statusView.setTextSize(12);
+        statusView.setMaxLines(4);
+        statusView.setIncludeFontPadding(false);
         statusView.setBackgroundColor(0xB8000000);
-        statusView.setPadding(12, 8, 12, 8);
+        statusView.setPadding(10, 5, 10, 5);
         statusView.setText("Opening Sony camera...");
         FrameLayout.LayoutParams hud = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
         root.addView(statusView, hud);
@@ -415,6 +418,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         handler.removeCallbacks(lossMonitor);
         handler.postDelayed(lossMonitor, 300L);
         polledPlaybackKeyPressed = isPlaybackKeyPressed();
+        polledAfMfPressed = isAfMfPressed();
         handler.removeCallbacks(playbackKeyMonitor);
         handler.postDelayed(playbackKeyMonitor, 80L);
         handler.removeCallbacks(captureKeyMonitor);
@@ -432,6 +436,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         handler.removeCallbacks(captureKeyMonitor);
         handler.removeCallbacks(playbackKeyMonitor);
         polledPlaybackKeyPressed = false;
+        polledAfMfPressed = false;
         releaseCamera();
         super.onPause();
     }
@@ -1542,6 +1547,68 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 ? leftSharpness : rightSharpness;
     }
 
+    /**
+     * Select the currently sharper detected eye. When both eye measurements are
+     * available, prefer the eye that passed the sharpness threshold; otherwise
+     * use the higher measured score. Before measurements arrive, retain the
+     * configured eye-selection result instead of guessing a screen position.
+     */
+    private Point findFocusedAreaTarget() {
+        Point left = copyPoint(leftEyePoint);
+        Point right = copyPoint(rightEyePoint);
+        boolean leftMeasured = left != null && leftSharpness.available;
+        boolean rightMeasured = right != null && rightSharpness.available;
+
+        if (leftMeasured && rightMeasured) {
+            if (leftSharpness.good != rightSharpness.good) {
+                return copyPoint(leftSharpness.good ? left : right);
+            }
+            return copyPoint(leftSharpness.score >= rightSharpness.score ? left : right);
+        }
+        if (leftMeasured) return left;
+        if (rightMeasured) return right;
+        if (currentEye != null) return copyPoint(currentEye);
+        return left != null ? left : right;
+    }
+
+    private void jumpToFocusedArea() {
+        if (!resumed || cameraMenuOpen || cameraEx == null || !previewStarted
+                || capturing || shutterSequenceActive) {
+            return;
+        }
+
+        Point target = findFocusedAreaTarget();
+        if (target == null) {
+            AppLog.write(this, "AF/MF focus-jump requested, but no face/eye target is available");
+            updateStatus("No eye target yet - waiting for face detection");
+            return;
+        }
+
+        int level = magnified ? selectedMagnificationLevel : getSelectedLevel();
+        if (level == 0) {
+            AppLog.write(this, "AF/MF focus-jump requested, but no native magnification level is available");
+            updateStatus("Native magnification is unavailable");
+            return;
+        }
+
+        // Hold the chosen focus point. ENTER returns control to automatic eye tracking.
+        manualOverride = true;
+        currentEye = copyPoint(target);
+        sharpnessEye = copyPoint(target);
+        smoothedEye = copyPoint(target);
+        if (magnified) {
+            setMagnificationPosition(target.x, target.y);
+        } else {
+            setMagnificationAtLevel(level, target.x, target.y);
+        }
+
+        AppLog.write(this, "AF/MF focus-jump target=(" + target.x + "," + target.y + ")"
+                + " leftScore=" + scoreText(leftSharpness) + (leftSharpness.good ? "/SHARP" : "/ADJUST")
+                + " rightScore=" + scoreText(rightSharpness) + (rightSharpness.good ? "/SHARP" : "/ADJUST"));
+        updateEyeOverlay();
+        updateStatus("Jumped to sharper eye - ENTER resumes tracking");
+    }
+
     private void updateEyeOverlay() {
         if (eyeOverlay != null) {
             SharpnessMeter selected = selectedSharpnessMeter();
@@ -1677,8 +1744,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 : (previewSequenceFrameSeen ? "SONY PREVIEW"
                 : (previewSequenceFailed ? "PREVIEW DATA UNAVAILABLE" : "WAITING FOR PREVIEW DATA"));
         final String controls = shutterSequenceActive
-                ? "SHUTTER: tap for photo  |  HOLD: continuous  |  RELEASE: stop"
-                : "FN: AUTO  ENTER: manual/resume  PLAY: view last photo  SHUTTER: capture";
+                ? "SHUTTER: photo  |  HOLD: burst  |  RELEASE: stop"
+                : "FN Auto  AF/MF Focus  ENTER Track  PLAY Photo  SHUTTER Shoot";
         final String text = message + "\n" + focusText + "  " + holdText
                 + "  |  " + previewText + "\n" + controls;
         if (statusView != null) statusView.setText(text);
@@ -1699,6 +1766,16 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 || isKey(event, ScalarInput.ISV_KEY_IR_PLAY, -1)
                 || isKey(event, ScalarInput.ISV_KEY_PREVIEW, -1)
                 || event.getKeyCode() == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE;
+    }
+
+    private boolean isAfMfKey(KeyEvent event) {
+        return isKey(event, ScalarInput.ISV_KEY_AFMF, -1)
+                || isKey(event, ScalarInput.ISV_KEY_AEL_AFMF, -1);
+    }
+
+    private boolean isAfMfPressed() {
+        return isScalarKeyPressed(ScalarInput.ISV_KEY_AFMF)
+                || isScalarKeyPressed(ScalarInput.ISV_KEY_AEL_AFMF);
     }
 
     private boolean isEnter(KeyEvent event) {
@@ -1743,7 +1820,17 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                         "PLAY detected through ScalarInput key-status polling");
                 openPhotoViewer();
             }
+
+            boolean afMfPressed = isAfMfPressed();
+            if (afMfPressed && !polledAfMfPressed && !photoViewerOpening
+                    && !cameraMenuOpen && !capturing && !shutterSequenceActive) {
+                AppLog.write(LiveViewActivity.this,
+                        "AF/MF detected through ScalarInput polling; jumping to focused eye");
+                jumpToFocusedArea();
+            }
+
             polledPlaybackKeyPressed = pressed;
+            polledAfMfPressed = afMfPressed;
             handler.postDelayed(this, 80L);
         }
     };
@@ -1800,6 +1887,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     || isKey(event, ScalarInput.ISV_KEY_S1_2, -1)
                     || isKey(event, ScalarInput.ISV_KEY_S2, KeyEvent.KEYCODE_CAMERA)
                     || isPlaybackKey(event)
+                    || isAfMfKey(event)
                     || isKey(event, ScalarInput.ISV_KEY_FN, -1)
                     || isKey(event, ScalarInput.ISV_KEY_ENTER, KeyEvent.KEYCODE_ENTER)
                     || isKey(event, ScalarInput.ISV_KEY_LEFT, KeyEvent.KEYCODE_DPAD_LEFT)
@@ -1809,6 +1897,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     || event.getKeyCode() == KeyEvent.KEYCODE_DPAD_CENTER) {
                 return onKeyDown(event.getKeyCode(), event);
             }
+        } else if (event.getAction() == KeyEvent.ACTION_UP && isAfMfKey(event)) {
+            polledAfMfPressed = false;
+            return true;
         } else if (event.getAction() == KeyEvent.ACTION_UP
                 && (isKey(event, ScalarInput.ISV_KEY_S1_1, -1)
                 || isKey(event, ScalarInput.ISV_KEY_S1_2, -1))) {
@@ -1860,6 +1951,13 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         if (cameraMenuOpen) return super.onKeyDown(keyCode, event);
         if (isPlaybackKey(event)) {
             if (event.getRepeatCount() == 0) openPhotoViewer();
+            return true;
+        }
+        if (isAfMfKey(event)) {
+            if (event.getRepeatCount() == 0) {
+                polledAfMfPressed = true;
+                jumpToFocusedArea();
+            }
             return true;
         }
         if (isKey(event, ScalarInput.ISV_KEY_DELETE, -1)
