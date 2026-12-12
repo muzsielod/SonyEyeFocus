@@ -219,13 +219,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             if (now - lastSharpnessSampleAt < SHARPNESS_SAMPLE_INTERVAL_MS) return;
             lastSharpnessSampleAt = now;
 
-            if (magnified) {
-                Point eye = sharpnessEye;
-                SharpnessMeter meter = selectedSharpnessMeter();
-                if (eye != null && meter != null) {
-                    updateSharpnessMeter(meter, calculateSharpness(data, eye, true), eye, now, "selected");
-                }
-            } else {
+            {
                 Point left = leftEyeForSharpness;
                 Point right = rightEyeForSharpness;
                 if (left != null) {
@@ -918,7 +912,6 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         }
         handler.removeCallbacks(previewSequenceFallback);
         stopSonyPreviewReader();
-        manualOverride = false;
         try {
             if (faceDetectionStarted) {
                 cameraEx.stopFaceDetection();
@@ -1361,11 +1354,6 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 || isKey(event, ScalarInput.ISV_KEY_IR_PLAY, -1)
                 || isKey(event, ScalarInput.ISV_KEY_PREVIEW, -1)
                 || event.getKeyCode() == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE;
-    }
-
-    private boolean isEnter(KeyEvent event) {
-        return isKey(event, ScalarInput.ISV_KEY_ENTER, KeyEvent.KEYCODE_ENTER)
-                || event.getKeyCode() == KeyEvent.KEYCODE_DPAD_CENTER;
     }
 
     private void openPhotoViewer() {
