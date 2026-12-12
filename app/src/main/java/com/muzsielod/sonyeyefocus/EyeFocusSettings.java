@@ -35,7 +35,7 @@ final class EyeFocusSettings {
     }
 
     static int magnificationChoice(Context context) {
-        return clamp(prefs(context).getInt(MAG_CHOICE, 1), MAG_2X, MAG_MAX);
+        return clamp(prefs(context).getInt(MAG_CHOICE, MAG_MAX), MAG_2X, MAG_MAX);
     }
 
     static int eyeSelection(Context context) {
