@@ -37,5 +37,9 @@
             android:configChanges="orientation|keyboardHidden"
             android:screenOrientation="landscape"
             android:label="EyeFocus Diagnostics" />
+
+        <service
+            android:name=".PlaybackReturnService"
+            android:exported="false" />
     </application>
 </manifest>

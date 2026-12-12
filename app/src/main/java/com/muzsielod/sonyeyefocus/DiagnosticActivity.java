@@ -184,6 +184,7 @@ public final class DiagnosticActivity extends Activity implements SurfaceHolder.
     protected void onResume() {
         super.onResume();
         resumed = true;
+        PlaybackReturnService.setActivityResumed(this, false);
         if (surfaceHolder != null && surfaceHolder.getSurface() != null
                 && surfaceHolder.getSurface().isValid()) openCamera();
     }
@@ -191,6 +192,7 @@ public final class DiagnosticActivity extends Activity implements SurfaceHolder.
     @Override
     protected void onPause() {
         resumed = false;
+        PlaybackReturnService.setActivityPaused();
         handler.removeCallbacks(stopMagnificationTest);
         releaseCamera();
         super.onPause();

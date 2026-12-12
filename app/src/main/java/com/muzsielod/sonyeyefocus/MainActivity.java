@@ -196,6 +196,7 @@ public final class MainActivity extends Activity {
         AppExit.confirmExit(this, new Runnable() {
             public void run() {
                 AppLog.write(MainActivity.this, "Application exit confirmed from menu");
+                PlaybackReturnService.stopForExplicitExit(MainActivity.this);
                 finish();
             }
         });
@@ -236,18 +237,31 @@ public final class MainActivity extends Activity {
         super.onResume();
         if (AppExit.consumeExitWhenMainResumes()) {
             AppLog.write(this, "Application exit confirmed from Live View");
+            PlaybackReturnService.stopForExplicitExit(this);
             finish();
             return;
+        }
+        boolean returnToLiveView = PlaybackReturnService.consumeReturnToLiveView();
+        PlaybackReturnService.setActivityResumed(this, false);
+        try {
+            PlaybackReturnService.start(this);
+        } catch (Throwable error) {
+            AppLog.writeException(this, "Could not start playback return service", error);
         }
         liveViewOpening = false;
         // The long-press opens another Activity while Delete may still be held.
         handler.removeCallbacks(deleteLongPress);
         deleteIsDown = false;
+        if (returnToLiveView) {
+            startLiveView();
+            return;
+        }
         renderMenu();
     }
 
     @Override
     protected void onPause() {
+        PlaybackReturnService.setActivityPaused();
         handler.removeCallbacks(deleteLongPress);
         super.onPause();
     }

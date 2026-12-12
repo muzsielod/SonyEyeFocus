@@ -374,6 +374,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     protected void onResume() {
         super.onResume();
         resumed = true;
+        PlaybackReturnService.setActivityResumed(this, true);
         cameraMenuOpen = false;
         if (eyeOverlay != null) eyeOverlay.setVisibility(View.VISIBLE);
         if (statusView != null) statusView.setVisibility(View.VISIBLE);
@@ -390,6 +391,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     @Override
     protected void onPause() {
         resumed = false;
+        PlaybackReturnService.setActivityPaused();
         handler.removeCallbacks(lossMonitor);
         handler.removeCallbacks(captureKeyMonitor);
         releaseCamera();
@@ -400,13 +402,19 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     public void onWindowFocusChanged(boolean hasWindowFocus) {
         super.onWindowFocusChanged(hasWindowFocus);
         if (!resumed || cameraMenuOpen || exitConfirmationShowing || exitConfirmed) return;
-        if (!hasWindowFocus && cameraEx != null) {
-            AppLog.write(this, "Live View lost window focus; releasing CameraEx for native playback");
-            releaseCamera();
-        } else if (hasWindowFocus && cameraEx == null && surfaceHolder != null
+        if (!hasWindowFocus) {
+            PlaybackReturnService.setActivityPaused();
+            if (cameraEx != null) {
+                AppLog.write(this, "Live View lost window focus; releasing CameraEx for native playback");
+                releaseCamera();
+            }
+        } else {
+            PlaybackReturnService.setActivityResumed(this, true);
+            if (cameraEx == null && surfaceHolder != null
                 && surfaceHolder.getSurface() != null && surfaceHolder.getSurface().isValid()) {
-            AppLog.write(this, "Live View regained window focus; reopening CameraEx");
-            openCameraIfNeeded();
+                AppLog.write(this, "Live View regained window focus; reopening CameraEx");
+                openCameraIfNeeded();
+            }
         }
     }
 
@@ -1666,6 +1674,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         AppExit.confirmExit(this, new Runnable() {
             public void run() {
                 exitConfirmed = true;
+                PlaybackReturnService.stopForExplicitExit(LiveViewActivity.this);
                 AppExit.requestExitWhenMainResumes();
                 finish();
             }
