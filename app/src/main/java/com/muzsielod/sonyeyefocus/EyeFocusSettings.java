@@ -7,6 +7,7 @@ final class EyeFocusSettings {
     static final String PREFS = "sony_eye_focus";
     static final String AUTO_MAG = "auto_magnification";
     static final String MAG_CHOICE = "magnification_choice";
+    static final String HALF_PRESS_MAG = "half_press_eye_magnifier";
     static final String EYE = "eye_selection";
     static final String SENSITIVITY = "tracking_sensitivity";
     static final String EYE_LOSS_HOLD = "eye_loss_hold_seconds";
@@ -30,12 +31,16 @@ final class EyeFocusSettings {
         return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
-    static boolean autoMagnification(Context context) {
-        return prefs(context).getBoolean(AUTO_MAG, true);
+    static boolean halfPressMagnification(Context context) {
+        return prefs(context).getBoolean(HALF_PRESS_MAG, false);
+    }
+
+    static void setHalfPressMagnification(Context context, boolean value) {
+        prefs(context).edit().putBoolean(HALF_PRESS_MAG, value).commit();
     }
 
     static int magnificationChoice(Context context) {
-        return clamp(prefs(context).getInt(MAG_CHOICE, 1), MAG_2X, MAG_MAX);
+        return clamp(prefs(context).getInt(MAG_CHOICE, MAG_4X), MAG_2X, MAG_MAX);
     }
 
     static int eyeSelection(Context context) {
