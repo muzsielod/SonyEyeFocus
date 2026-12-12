@@ -577,9 +577,21 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             modifier.setIsoAutoMinShutterSpeedValue(chosen);
             normalCamera.setParameters(parameters);
             autoMinShutterApplied = true;
-            AppLog.write(this, "Applied Sony ISO Auto minimum shutter speed "
+            Camera.Parameters verifiedParameters = normalCamera.getParameters();
+            CameraEx.ParametersModifier verifiedModifier =
+                    cameraEx.createParametersModifier(verifiedParameters);
+            String verifiedMode = verifiedModifier.getIsoAutoMinShutterSpeedMode();
+            Pair<Integer, Integer> verifiedValue = verifiedModifier.getIsoAutoMinShutterSpeedValue();
+            AppLog.write(this, "Applied Sony ISO Auto minimum shutter speed request="
                     + chosen.first + "/" + chosen.second + " (requested 1/"
-                    + minimumShutterSpeedDenominator + ")");
+                    + minimumShutterSpeedDenominator + ") readBackMode=" + verifiedMode
+                    + " readBackValue=" + verifiedValue);
+            if (!"manual".equals(verifiedMode) || verifiedValue == null
+                    || Math.abs((verifiedValue.first.intValue() / (double) verifiedValue.second.intValue())
+                            - (chosen.first.intValue() / (double) chosen.second.intValue())) > 0.0000001) {
+                updateStatus("Camera did not confirm the requested minimum shutter speed");
+                AppLog.write(this, "WARNING: camera read-back did not match requested minimum shutter value");
+            }
         } catch (Throwable error) {
             autoMinShutterApplied = false;
             AppLog.writeException(this, "Could not apply ISO Auto minimum shutter speed", error);
@@ -1337,7 +1349,6 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         stopSonyPreviewReader();
         if (cameraEx != null) {
             stopHalfPressMagnification("Camera released");
-            restoreMinimumShutterSpeed();
             if (capturing) {
                 try {
                     cameraEx.cancelTakePicture();
@@ -1346,6 +1357,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 }
             }
             clearCaptureShutterListener();
+            restoreMinimumShutterSpeed();
             if (autoPictureReviewControl != null) {
                 if (cameraPictureReviewTimeSaved) {
                     try {
