@@ -17,6 +17,7 @@ import android.widget.TextView;
 
 import com.github.ma1co.openmemories.framework.ImageInfo;
 import com.github.ma1co.openmemories.framework.MediaManager;
+import com.sony.scalar.sysutil.KeyStatus;
 import com.sony.scalar.sysutil.ScalarInput;
 
 import java.io.InputStream;
@@ -28,6 +29,32 @@ public final class PhotoViewerActivity extends Activity {
     private ImageView imageView;
     private TextView statusView;
     private Bitmap previewBitmap;
+    private boolean resumed;
+    private boolean polledPlaybackKeyPressed;
+    private boolean polledHalfShutterPressed;
+
+    private final Runnable playbackKeyMonitor = new Runnable() {
+        public void run() {
+            if (!resumed || isFinishing()) return;
+            boolean pressed = isPlaybackKeyPressed();
+            boolean halfShutterPressed = isHalfShutterPressed();
+            if (pressed && !polledPlaybackKeyPressed) {
+                AppLog.write(PhotoViewerActivity.this,
+                        "PLAY detected in photo viewer; returning to capture");
+                returnToCapture();
+                return;
+            }
+            if (halfShutterPressed && !polledHalfShutterPressed) {
+                AppLog.write(PhotoViewerActivity.this,
+                        "Half-press shutter detected by ScalarInput polling; returning to Live View");
+                returnToCapture();
+                return;
+            }
+            polledPlaybackKeyPressed = pressed;
+            polledHalfShutterPressed = halfShutterPressed;
+            handler.postDelayed(this, 80L);
+        }
+    };
 
     @Override
     public void onCreate(Bundle state) {
@@ -112,18 +139,66 @@ public final class PhotoViewerActivity extends Activity {
                         if (loadedPreview == null) {
                             statusView.setText(loadedMessage == null
                                     ? "Photo preview unavailable"
-                                    : loadedMessage + "  |  PLAY / ENTER / SHUTTER / DELETE: return");
+                                    : loadedMessage + "  |  HALF-PRESS SHUTTER / PLAY / ENTER / DELETE: return");
                             return;
                         }
                         previewBitmap = loadedPreview;
                         imageView.setImageBitmap(previewBitmap);
                         statusView.setText("Latest photo preview"
                                 + (loadedName == null ? "" : "  |  " + loadedName)
-                                + "  |  PLAY / ENTER / SHUTTER / DELETE: return");
+                                + "  |  HALF-PRESS SHUTTER / PLAY / ENTER / DELETE: return");
                     }
                 });
             }
         }, "EyeFocusPhotoPreview").start();
+    }
+
+    private boolean isScalarKeyPressed(int scalarKey) {
+        try {
+            KeyStatus status = ScalarInput.getKeyStatus(scalarKey);
+            return status != null && status.valid == ScalarInput.VALID
+                    && status.status == ScalarInput.STATUS_ON;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private boolean isPlaybackKeyPressed() {
+        return isScalarKeyPressed(ScalarInput.ISV_KEY_PLAY)
+                || isScalarKeyPressed(ScalarInput.ISV_KEY_IR_PLAY)
+                || isScalarKeyPressed(ScalarInput.ISV_KEY_PREVIEW);
+    }
+
+    private boolean isHalfShutterPressed() {
+        return isScalarKeyPressed(ScalarInput.ISV_KEY_S1_1)
+                || isScalarKeyPressed(ScalarInput.ISV_KEY_S1_2);
+    }
+
+    private boolean isHalfShutterKey(KeyEvent event) {
+        return isKey(event, ScalarInput.ISV_KEY_S1_1, -1)
+                || isKey(event, ScalarInput.ISV_KEY_S1_2, -1);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        resumed = true;
+        SonyAppInfo.notifyShooting(this);
+        // The PLAY press that opened this Activity may still be held. Seed the
+        // edge detector from the current state so it only closes on a new press.
+        polledPlaybackKeyPressed = isPlaybackKeyPressed();
+        // Ignore a half-press already held while this screen is being opened;
+        // only a new half-press should leave photo review.
+        polledHalfShutterPressed = isHalfShutterPressed();
+        handler.removeCallbacks(playbackKeyMonitor);
+        handler.postDelayed(playbackKeyMonitor, 80L);
+    }
+
+    @Override
+    protected void onPause() {
+        resumed = false;
+        handler.removeCallbacks(playbackKeyMonitor);
+        super.onPause();
     }
 
     private static Bitmap orientPreview(Bitmap bitmap, int orientation) {
@@ -154,7 +229,8 @@ public final class PhotoViewerActivity extends Activity {
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
-        if (isKey(event, ScalarInput.ISV_KEY_PLAY, KeyEvent.KEYCODE_MEDIA_PLAY)
+        if (event.getScanCode() == SonyAppInfo.SCAN_CODE_PLAYBACK
+                || isKey(event, ScalarInput.ISV_KEY_PLAY, KeyEvent.KEYCODE_MEDIA_PLAY)
                 || isKey(event, ScalarInput.ISV_KEY_IR_PLAY, -1)
                 || isKey(event, ScalarInput.ISV_KEY_PREVIEW, -1)
                 || event.getKeyCode() == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
@@ -162,6 +238,7 @@ public final class PhotoViewerActivity extends Activity {
                 || isKey(event, ScalarInput.ISV_KEY_SK2, -1)
                 || isKey(event, ScalarInput.ISV_KEY_ENTER, KeyEvent.KEYCODE_ENTER)
                 || event.getKeyCode() == KeyEvent.KEYCODE_DPAD_CENTER
+                || isHalfShutterKey(event)
                 || isKey(event, ScalarInput.ISV_KEY_S2, KeyEvent.KEYCODE_CAMERA)
                 || event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
             if (event.getRepeatCount() == 0) returnToCapture();
@@ -177,6 +254,8 @@ public final class PhotoViewerActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        resumed = false;
+        handler.removeCallbacks(playbackKeyMonitor);
         if (previewBitmap != null && !previewBitmap.isRecycled()) {
             previewBitmap.recycle();
             previewBitmap = null;
