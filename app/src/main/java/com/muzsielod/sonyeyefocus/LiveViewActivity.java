@@ -42,6 +42,12 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private static final float MIN_SHARPNESS_SCORE = 35.0f;
     private static final float SHARP_RELATIVE_THRESHOLD = 0.90f;
 
+    // Sony ScalarInput exposes multiple AF/MF controls across camera generations.
+    // Besides the generic AF/MF and combined AEL/AFMF codes, the original A7-style
+    // body/switch-lever button is reported as BODY_AFMF (590), SLI_AF_MF (596),
+    // or SLI_AF_MF_AEL (589), depending on the lever position/body firmware.
+    private static final int[] AF_MF_INPUT_CODES = { 533, 638, 590, 596, 589 };
+
     /** Per-eye sharpness history, updated from preview frames. */
     private static final class SharpnessMeter {
         volatile boolean available;
@@ -1810,13 +1816,23 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private boolean isAfMfKey(KeyEvent event) {
-        return isKey(event, ScalarInput.ISV_KEY_AFMF, -1)
-                || isKey(event, ScalarInput.ISV_KEY_AEL_AFMF, -1);
+        if (event == null) return false;
+        for (int i = 0; i < AF_MF_INPUT_CODES.length; i++) {
+            if (isKey(event, AF_MF_INPUT_CODES[i], -1)) return true;
+        }
+        return false;
+    }
+
+    private int getPressedAfMfInputCode() {
+        for (int i = 0; i < AF_MF_INPUT_CODES.length; i++) {
+            int code = AF_MF_INPUT_CODES[i];
+            if (isScalarKeyPressed(code)) return code;
+        }
+        return -1;
     }
 
     private boolean isAfMfPressed() {
-        return isScalarKeyPressed(ScalarInput.ISV_KEY_AFMF)
-                || isScalarKeyPressed(ScalarInput.ISV_KEY_AEL_AFMF);
+        return getPressedAfMfInputCode() >= 0;
     }
 
     private boolean isEnter(KeyEvent event) {
@@ -1862,11 +1878,13 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 openPhotoViewer();
             }
 
-            boolean afMfPressed = isAfMfPressed();
+            int afMfCode = getPressedAfMfInputCode();
+            boolean afMfPressed = afMfCode >= 0;
             if (afMfPressed && !polledAfMfPressed && !photoViewerOpening
                     && !cameraMenuOpen && !capturing && !shutterSequenceActive) {
                 AppLog.write(LiveViewActivity.this,
-                        "AF/MF detected through ScalarInput polling; jumping to focused eye");
+                        "AF/MF detected through ScalarInput polling; code=" + afMfCode
+                                + "; jumping to focused area");
                 jumpToFocusedArea();
             }
 
@@ -1997,6 +2015,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         if (isAfMfKey(event)) {
             if (event.getRepeatCount() == 0) {
                 polledAfMfPressed = true;
+                AppLog.write(this, "AF/MF detected through KeyEvent: keyCode="
+                        + event.getKeyCode() + " scanCode=" + event.getScanCode());
                 jumpToFocusedArea();
             }
             return true;
