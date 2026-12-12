@@ -8,8 +8,8 @@ android {
         applicationId "com.muzsielod.sonyeyefocus"
         minSdkVersion 10
         targetSdkVersion 10
-        versionCode 14
-        versionName "0.9.3-human-only"
+        versionCode 15
+        versionName "0.9.4-capture-sync"
     }
 
     compileOptions {
