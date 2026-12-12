@@ -16,13 +16,13 @@ The current release includes:
 - Sony human face-detection metadata and `FaceInfo.leftEye/rightEye` markers (no software pet detection).
 - Automatic native eye magnification and tracking by default; optional half-press-only mode magnifies the eye only while S1 is held and returns to full-frame on release.
 - Configurable native magnification level (2x, 4x, 5.9x, or the camera's maximum supported level).
-- Configurable Sony ISO Auto minimum-shutter-speed threshold (AUTO, 1/30, 1/60, 1/125, 1/250, 1/500, or 1/1000), applied only when the camera exposes that native setting.
+- Configurable camera-native minimum shutter-speed limit (AUTO, 1/30, 1/60, 1/125, 1/250, 1/500, or 1/1000), using the legacy CameraEx API supported by the original α7.
 - In-app viewing of the latest photo using the camera's preview image, opened with the physical PLAY button.
 - Return from photo review to Live View with a half-press of the shutter.
 - Configurable eye selection and tracking sensitivity.
 - In-app diagnostics opened by **long-pressing Delete while on the main menu**.
 
-The minimum-shutter threshold is applied through Sony `CameraEx.ParametersModifier` using the camera-reported supported modes and values. The previous camera setting is restored when Live View closes. This is a camera-native Auto ISO threshold; it does not override a manually selected ISO, and aperture behaviour remains controlled by the camera's exposure mode (for example, aperture stays user-selected in A mode).
+The minimum-shutter limit uses Sony `CameraEx.ParametersModifier.isSupportedAutoShutterSpeedLowLimit()`, `getAutoShutterSpeedLowLimit()`, and `setAutoShutterSpeedLowLimit(int)`. It is applied through the same `createEmptyParameters()` update path used by the standalone MinShutter app supplied with this project. The setting is stored by the camera rather than by the EyeFocus session: it remains active after EyeFocus closes and is cleared by selecting AUTO. Like the standalone app, the setting may be reset when the camera sleeps or powers off.
 
 The app targets the original ILCE-7 and records camera preview, face callbacks, eye coordinates, sharpness measurements, native magnification callbacks, and exposure-setting support in its diagnostic log.
 
@@ -53,9 +53,11 @@ Original project-authored source code and materials are licensed under **GNU GPL
 
 - The **MAGNIFICATION MODE** setting defaults to **AUTO**. In AUTO, a detected eye is magnified and tracked automatically, as in the earlier EyeFocus behaviour. Select **HALF-PRESS ONLY** to keep the preview full-frame until the shutter is half-pressed; magnification then follows the selected eye and returns to full-frame on release.
 - The full shutter request first stops native preview magnification and waits for Sony's magnification-disabled callback before starting `CameraEx.burstableTakePicture`. A 900 ms fallback handles firmware builds that do not send the callback. This is separate from autofocus; EyeFocus remains a manual focus aid.
-- The Auto ISO minimum-shutter option remains available, but its camera-side effect has not yet been validated in this capture-recovery build.
+- The minimum-shutter option uses the legacy camera-wide shutter-low-limit API. The actual exposure response still requires validation on the target α7.
 
 
-## Auto ISO minimum shutter
+## Minimum shutter limit
 
-The numeric minimum-shutter value is applied with Sony's isolated `createEmptyParameters()` update path, after other camera initialization writes. It is an Auto ISO exposure threshold, not a hard shutter lock: it must be used with ISO set to AUTO and in a compatible exposure mode (Sony documents P and A modes for this function on supported Alpha models). When the Auto ISO maximum is reached and exposure is still insufficient, the camera may select a slower shutter speed. EyeFocus logs the selected threshold, applied/read-back mode and value, ISO, and shutter speed at capture time for diagnosis.
+EyeFocus uses the legacy CameraEx auto-shutter-low-limit API used by the supplied MinShutter app. This is distinct from the newer ISO Auto Min. SS V12 API, which is not present in the original α7 runtime. The app verifies the current value by reading it back from CameraEx. The camera stores the value outside the EyeFocus session; it is not restored when Live View closes. Select AUTO to clear the limit. The setting may be reset when the camera sleeps or powers off.
+
+Native values follow the MinShutter app's shutter-duration encoding: AUTO=0, 1/1000=1000, 1/500=2000, 1/250=4000, 1/125=8000, 1/60=16000, and 1/30=32000.
