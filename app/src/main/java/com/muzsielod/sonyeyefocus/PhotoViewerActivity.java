@@ -7,6 +7,7 @@ import android.graphics.BitmapFactory;
 import android.graphics.Matrix;
 import android.os.Bundle;
 import android.os.Handler;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.Window;
@@ -28,6 +29,7 @@ public final class PhotoViewerActivity extends Activity {
     private final Handler handler = new Handler();
     private ImageView imageView;
     private TextView statusView;
+    private TextView controlsView;
     private Bitmap previewBitmap;
     private boolean resumed;
     private boolean polledPlaybackKeyPressed;
@@ -75,10 +77,22 @@ public final class PhotoViewerActivity extends Activity {
 
         statusView = new TextView(this);
         statusView.setTextColor(0xffffffff);
-        statusView.setTextSize(15);
+        statusView.setTextSize(12);
+        statusView.setSingleLine(true);
+        statusView.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         statusView.setGravity(Gravity.CENTER);
+        statusView.setPadding(10, 2, 10, 2);
         statusView.setText("Loading latest photo preview...");
-        root.addView(statusView, new LinearLayout.LayoutParams(-1, 44));
+        root.addView(statusView, new LinearLayout.LayoutParams(-1, 24));
+
+        controlsView = new TextView(this);
+        controlsView.setTextColor(0xffdddddd);
+        controlsView.setTextSize(11);
+        controlsView.setSingleLine(true);
+        controlsView.setGravity(Gravity.CENTER);
+        controlsView.setPadding(8, 2, 8, 2);
+        controlsView.setText("HALF-PRESS = LIVE VIEW   |   PLAY / ENTER / DELETE = BACK");
+        root.addView(controlsView, new LinearLayout.LayoutParams(-1, 24));
         setContentView(root);
 
         loadLatestPhoto();
@@ -139,14 +153,13 @@ public final class PhotoViewerActivity extends Activity {
                         if (loadedPreview == null) {
                             statusView.setText(loadedMessage == null
                                     ? "Photo preview unavailable"
-                                    : loadedMessage + "  |  HALF-PRESS SHUTTER / PLAY / ENTER / DELETE: return");
+                                    : loadedMessage);
                             return;
                         }
                         previewBitmap = loadedPreview;
                         imageView.setImageBitmap(previewBitmap);
-                        statusView.setText("Latest photo preview"
-                                + (loadedName == null ? "" : "  |  " + loadedName)
-                                + "  |  HALF-PRESS SHUTTER / PLAY / ENTER / DELETE: return");
+                        statusView.setText("LATEST PHOTO"
+                                + (loadedName == null ? "" : "  |  " + loadedName));
                     }
                 });
             }
