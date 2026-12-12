@@ -1,10 +1,12 @@
 package com.muzsielod.sonyeyefocus;
 
 import android.app.Activity;
+import android.content.Intent;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Matrix;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.provider.BaseColumns;
@@ -20,8 +22,12 @@ import com.sony.scalar.media.AvindexContentInfo;
 import com.sony.scalar.provider.AvindexStore;
 import com.sony.scalar.sysutil.ScalarInput;
 
+import java.io.File;
+import java.util.Locale;
+
 public final class PhotoViewerActivity extends Activity {
     public static final String EXTRA_RETURN_TO_LIVE_VIEW = "return_to_live_view";
+    private static final int REQUEST_EXTERNAL_VIEWER = 6021;
 
     private final Handler handler = new Handler();
     private ImageView imageView;
@@ -58,15 +64,71 @@ public final class PhotoViewerActivity extends Activity {
     private void loadLatestPhoto() {
         if (loading) return;
         loading = true;
+        new Thread(new Runnable() {
+            public void run() {
+                LatestImage latest = null;
+                String errorMessage = null;
+                try {
+                    latest = findLatestImage();
+                    if (latest == null) throw new IllegalStateException("No captured photo was found");
+                } catch (Throwable error) {
+                    errorMessage = "Photo unavailable: " + error.getMessage();
+                    AppLog.writeException(PhotoViewerActivity.this, "Could not find latest photo", error);
+                }
+
+                final LatestImage foundImage = latest;
+                final String message = errorMessage;
+                handler.post(new Runnable() {
+                    public void run() {
+                        loading = false;
+                        if (isFinishing()) return;
+                        if (foundImage == null) {
+                            statusView.setText(message == null ? "Photo unavailable" : message);
+                            return;
+                        }
+                        if (!launchExternalViewer(foundImage.path)) {
+                            loadScreenNail(foundImage.id);
+                        }
+                    }
+                });
+            }
+        }, "EyeFocusPhotoViewer").start();
+    }
+
+    private boolean launchExternalViewer(String path) {
+        if (path == null || path.length() == 0) return false;
+        File image = new File(path);
+        String lowerPath = path.toLowerCase(Locale.US);
+        if (!lowerPath.endsWith(".jpg") && !lowerPath.endsWith(".jpeg")) return false;
+        if (!image.isFile()) {
+            AppLog.write(this, "Latest photo path is unavailable to external viewer: " + path);
+            return false;
+        }
+        Intent intent = new Intent(Intent.ACTION_VIEW);
+        intent.setDataAndType(Uri.fromFile(image), "image/jpeg");
+        if (intent.resolveActivity(getPackageManager()) == null) return false;
+        try {
+            AppLog.write(this, "Opening latest photo through Android ACTION_VIEW");
+            statusView.setText("Opening photo viewer...");
+            startActivityForResult(intent, REQUEST_EXTERNAL_VIEWER);
+            return true;
+        } catch (Throwable error) {
+            AppLog.writeException(this, "Could not launch Android photo viewer", error);
+            return false;
+        }
+    }
+
+    private void loadScreenNail(final long imageId) {
+        if (loading) return;
+        loading = true;
         final int targetWidth = Math.max(640, getWindowManager().getDefaultDisplay().getWidth());
         final int targetHeight = Math.max(360, getWindowManager().getDefaultDisplay().getHeight());
+        statusView.setText("Opening screen preview...");
         new Thread(new Runnable() {
             public void run() {
                 Bitmap bitmap = null;
-                String result = null;
+                String message = null;
                 try {
-                    long imageId = findLatestImageId();
-                    if (imageId < 0) throw new IllegalStateException("No captured photo was found");
                     byte[] screennail = AvindexStore.Images.Media.getScreennail(
                             getContentResolver(), AvindexStore.Images.Media.EXTERNAL_CONTENT_URI,
                             imageId);
@@ -101,13 +163,13 @@ public final class PhotoViewerActivity extends Activity {
                         bitmap = rotated;
                     }
                 } catch (Throwable error) {
-                    result = "Photo unavailable: " + error.getMessage();
+                    message = "Screen preview unavailable: " + error.getMessage();
                     AppLog.writeException(PhotoViewerActivity.this,
                             "Could not load camera screen-nail", error);
                 }
 
                 final Bitmap loadedBitmap = bitmap;
-                final String message = result;
+                final String result = message;
                 handler.post(new Runnable() {
                     public void run() {
                         loading = false;
@@ -117,30 +179,43 @@ public final class PhotoViewerActivity extends Activity {
                         }
                         if (loadedBitmap != null) {
                             imageView.setImageBitmap(loadedBitmap);
-                            statusView.setText("Latest camera preview  |  PLAY / DELETE / ENTER: return");
+                            statusView.setText("Screen preview  |  PLAY / DELETE / ENTER: return");
                         } else {
-                            statusView.setText(message == null
+                            statusView.setText(result == null
                                     ? "Photo unavailable  |  PLAY / DELETE / ENTER: return"
-                                    : message + "  |  PLAY / DELETE / ENTER: return");
+                                    : result + "  |  PLAY / DELETE / ENTER: return");
                         }
                     }
                 });
             }
-        }, "EyeFocusPhotoViewer").start();
+        }, "EyeFocusScreenNail").start();
     }
 
-    private long findLatestImageId() {
+    private LatestImage findLatestImage() {
         Cursor cursor = null;
         try {
             cursor = getContentResolver().query(
                     AvindexStore.Images.Media.EXTERNAL_CONTENT_URI,
-                    new String[] { BaseColumns._ID },
+                    new String[] { BaseColumns._ID, AvindexStore.Images.Media.DATA },
                     null, null,
                     AvindexStore.Images.Media.CONTENT_CREATED_UTC_DATE_TIME + " DESC");
-            if (cursor == null || !cursor.moveToFirst()) return -1;
-            return cursor.getLong(cursor.getColumnIndexOrThrow(BaseColumns._ID));
+            if (cursor == null || !cursor.moveToFirst()) return null;
+            long imageId = cursor.getLong(cursor.getColumnIndexOrThrow(BaseColumns._ID));
+            String path = cursor.getString(
+                    cursor.getColumnIndexOrThrow(AvindexStore.Images.Media.DATA));
+            return new LatestImage(imageId, path);
         } finally {
             if (cursor != null) cursor.close();
+        }
+    }
+
+    private static final class LatestImage {
+        final long id;
+        final String path;
+
+        LatestImage(long id, String path) {
+            this.id = id;
+            this.path = path;
         }
     }
 
@@ -174,6 +249,12 @@ public final class PhotoViewerActivity extends Activity {
             startActivity(new android.content.Intent(this, LiveViewActivity.class));
         }
         finish();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_EXTERNAL_VIEWER) returnToCapture();
     }
 
     @Override
