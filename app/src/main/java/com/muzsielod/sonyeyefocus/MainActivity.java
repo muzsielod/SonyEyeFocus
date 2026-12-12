@@ -22,7 +22,7 @@ public final class MainActivity extends Activity {
     private static final long DELETE_LONG_PRESS_MS = 850L;
 
     private final Handler handler = new Handler();
-    private final TextView[] rows = new TextView[9];
+    private final TextView[] rows = new TextView[8];
     private LinearLayout menu;
     private ScrollView menuScroll;
     private TextView footer;
@@ -105,9 +105,9 @@ public final class MainActivity extends Activity {
         menu = new LinearLayout(this);
         menu.setOrientation(LinearLayout.VERTICAL);
         String[] labels = new String[] {
-                "DETECTION MODE", "START LIVE VIEW", "AUTOMATIC EYE MAGNIFICATION",
-                "MAGNIFICATION LEVEL", "EYE SELECTION", "TRACKING SENSITIVITY",
-                "EYE-LOSS HOLD TIME", "PHOTO REVIEW", "EXIT"
+                "START LIVE VIEW", "AUTOMATIC EYE MAGNIFICATION", "MAGNIFICATION LEVEL",
+                "EYE SELECTION", "TRACKING SENSITIVITY", "EYE-LOSS HOLD TIME",
+                "PHOTO REVIEW", "EXIT"
         };
         for (int i = 0; i < labels.length; i++) {
             TextView row = new TextView(this);
@@ -133,22 +133,20 @@ public final class MainActivity extends Activity {
         boolean auto = EyeFocusSettings.autoMagnification(this);
         for (int i = 0; i < rows.length; i++) {
             String value = "";
-            if (i == 0) value = "   " + EyeFocusSettings.detectionModeLabel(EyeFocusSettings.detectionMode(this));
-            if (i == 2) value = auto ? "   ON" : "   OFF";
-            if (i == 3) value = "   " + EyeFocusSettings.magnificationLabel(EyeFocusSettings.magnificationChoice(this));
-            if (i == 4) value = "   " + EyeFocusSettings.eyeLabel(EyeFocusSettings.eyeSelection(this));
-            if (i == 5) value = "   " + EyeFocusSettings.sensitivityLabel(EyeFocusSettings.sensitivity(this));
-            if (i == 6) value = "   " + EyeFocusSettings.eyeLossHoldLabel(EyeFocusSettings.eyeLossHoldSeconds(this));
+            if (i == 1) value = auto ? "   ON" : "   OFF";
+            if (i == 2) value = "   " + EyeFocusSettings.magnificationLabel(EyeFocusSettings.magnificationChoice(this));
+            if (i == 3) value = "   " + EyeFocusSettings.eyeLabel(EyeFocusSettings.eyeSelection(this));
+            if (i == 4) value = "   " + EyeFocusSettings.sensitivityLabel(EyeFocusSettings.sensitivity(this));
+            if (i == 5) value = "   " + EyeFocusSettings.eyeLossHoldLabel(EyeFocusSettings.eyeLossHoldSeconds(this));
             String label;
             switch (i) {
-                case 0: label = "DETECTION MODE" + value; break;
-                case 1: label = "START LIVE VIEW"; break;
-                case 2: label = "AUTOMATIC EYE MAGNIFICATION" + value; break;
-                case 3: label = "MAGNIFICATION LEVEL" + value; break;
-                case 4: label = "EYE SELECTION" + value; break;
-                case 5: label = "TRACKING SENSITIVITY" + value; break;
-                case 6: label = "EYE-LOSS HOLD TIME" + value; break;
-                case 7: label = "PHOTO REVIEW"; break;
+                case 0: label = "START LIVE VIEW"; break;
+                case 1: label = "AUTOMATIC EYE MAGNIFICATION" + value; break;
+                case 2: label = "MAGNIFICATION LEVEL" + value; break;
+                case 3: label = "EYE SELECTION" + value; break;
+                case 4: label = "TRACKING SENSITIVITY" + value; break;
+                case 5: label = "EYE-LOSS HOLD TIME" + value; break;
+                case 6: label = "PHOTO REVIEW"; break;
                 default: label = "EXIT"; break;
             }
             rows[i].setText((i == selected ? "▶  " : "   ") + label);
@@ -179,17 +177,15 @@ public final class MainActivity extends Activity {
     }
 
     private void changeSelected(int direction) {
-        if (selected == 0) {
-            EyeFocusSettings.setDetectionMode(this, (EyeFocusSettings.detectionMode(this) + direction + 3) % 3);
-        } else if (selected == 2) {
+        if (selected == 1) {
             EyeFocusSettings.setAutoMagnification(this, !EyeFocusSettings.autoMagnification(this));
-        } else if (selected == 3) {
+        } else if (selected == 2) {
             EyeFocusSettings.setMagnificationChoice(this, (EyeFocusSettings.magnificationChoice(this) + direction + 4) % 4);
-        } else if (selected == 4) {
+        } else if (selected == 3) {
             EyeFocusSettings.setEyeSelection(this, (EyeFocusSettings.eyeSelection(this) + direction + 3) % 3);
-        } else if (selected == 5) {
+        } else if (selected == 4) {
             EyeFocusSettings.setSensitivity(this, (EyeFocusSettings.sensitivity(this) + direction + 3) % 3);
-        } else if (selected == 6) {
+        } else if (selected == 5) {
             int[] holds = new int[] { 3, 4, 5, 0 };
             int current = EyeFocusSettings.eyeLossHoldSeconds(this);
             int index = 0;
@@ -203,11 +199,11 @@ public final class MainActivity extends Activity {
     }
 
     private void activateSelected() {
-        if (selected == 1) {
+        if (selected == 0) {
             startLiveView();
-        } else if (selected == 0 || (selected >= 2 && selected <= 6)) {
+        } else if (selected >= 1 && selected <= 5) {
             changeSelected(1);
-        } else if (selected == 7) {
+        } else if (selected == 6) {
             openPhotoReview();
         } else {
             finish();
