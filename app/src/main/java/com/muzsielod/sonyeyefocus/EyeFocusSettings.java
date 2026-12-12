@@ -10,8 +10,6 @@ final class EyeFocusSettings {
     static final String EYE = "eye_selection";
     static final String SENSITIVITY = "tracking_sensitivity";
     static final String EYE_LOSS_HOLD = "eye_loss_hold_seconds";
-    static final String DETECTION_MODE = "detection_mode";
-    static final int DETECT_HUMAN = 0, DETECT_PET = 1, DETECT_AUTO = 2;
 
     static final int EYE_AUTO = 0;
     static final int EYE_LEFT = 1;
@@ -47,10 +45,6 @@ final class EyeFocusSettings {
     static int sensitivity(Context context) {
         return clamp(prefs(context).getInt(SENSITIVITY, SENS_MEDIUM), SENS_LOW, SENS_HIGH);
     }
-
-    static int detectionMode(Context c) { return clamp(prefs(c).getInt(DETECTION_MODE, DETECT_AUTO), DETECT_HUMAN, DETECT_AUTO); }
-    static void setDetectionMode(Context c, int v) { prefs(c).edit().putInt(DETECTION_MODE, clamp(v, DETECT_HUMAN, DETECT_AUTO)).commit(); }
-    static String detectionModeLabel(int v) { return v == DETECT_HUMAN ? "HUMAN" : (v == DETECT_PET ? "PET" : "AUTO"); }
 
     /** 0 means hold the last magnified position until the shutter is pressed. */
     static int eyeLossHoldSeconds(Context context) {

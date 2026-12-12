@@ -122,6 +122,15 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private boolean magnified;
     private boolean manualOverride;
     private boolean capturing;
+    private boolean shutterSequenceActive;
+    private boolean shutterHeld;
+    private int queuedShutterPresses;
+    private Runnable nextShutterCapture;
+    private long nextCaptureAllowedAt;
+    private static final long SHUTTER_PREVIEW_SETTLE_MS = 1200L;
+    private Runnable pendingCaptureAfterMagnificationStop;
+    private Runnable magnificationStopTimeout;
+    private Runnable previewSequenceRestart;
     private boolean runtimeAutoEnabled;
     private boolean cameraMenuOpen;
     private Point lastCaptureEye;
@@ -131,12 +140,6 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private int magnificationChoice;
     private int eyeSelection;
     private int sensitivity;
-    private int detectionMode;
-    private long lastHumanFaceAt;
-    private long lastPetDetectionAt;
-    private Point petCandidatePoint;
-    private int petCandidateFrames;
-    private long petCandidateStartedAt;
     private int magnifierX;
     private int magnifierY;
     private int magnifierLimit;
@@ -182,7 +185,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         public void run() {
             if (!resumed) return;
             long now = SystemClock.uptimeMillis();
-            if (eyeLossHoldSeconds > 0 && lastEyeSeenAt > 0
+            if (!shutterSequenceActive && eyeLossHoldSeconds > 0 && lastEyeSeenAt > 0
                     && now - lastEyeSeenAt > eyeLossHoldSeconds * 1000L) {
                 if (magnified && runtimeAutoEnabled && !manualOverride) {
                     stopMagnification("Eye lost for " + eyeLossHoldSeconds + "s - full frame");
@@ -228,6 +231,17 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     }
                     updateMagnifierLimit();
                     updateEyeOverlay();
+                    if (!enabled && pendingCaptureAfterMagnificationStop != null) {
+                        final Runnable pendingCapture = pendingCaptureAfterMagnificationStop;
+                        pendingCaptureAfterMagnificationStop = null;
+                        if (magnificationStopTimeout != null) {
+                            handler.removeCallbacks(magnificationStopTimeout);
+                            magnificationStopTimeout = null;
+                        }
+                        AppLog.write(LiveViewActivity.this,
+                                "Native magnification-off callback received; capture can proceed");
+                        handler.postDelayed(pendingCapture, 150L);
+                    }
                     updateStatus(enabled ? "Magnified " + formatFactor(magnificationFactor)
                             + (manualOverride ? "  |  MANUAL POSITION" : "  |  EYE TRACKING")
                             : "Full frame - waiting for eye");
@@ -299,7 +313,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private final CameraEx.FaceDetectionListener faceListener =
             new CameraEx.FaceDetectionListener() {
         public void onFaceDetected(final FaceInfo[] faces, CameraEx source) {
-            if (source != cameraEx || !resumed || detectionMode == EyeFocusSettings.DETECT_PET) return;
+            if (source != cameraEx || !resumed) return;
             handler.post(new Runnable() {
                 public void run() {
                     processFaces(faces);
@@ -320,8 +334,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         magnificationChoice = EyeFocusSettings.magnificationChoice(this);
         eyeSelection = EyeFocusSettings.eyeSelection(this);
         sensitivity = EyeFocusSettings.sensitivity(this);
-        detectionMode = EyeFocusSettings.detectionMode(this);
         eyeLossHoldSeconds = EyeFocusSettings.eyeLossHoldSeconds(this);
+        AppLog.write(this, "Detection backend: Sony CameraEx human face detection only; software pet detection removed");
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
@@ -518,7 +532,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 AppLog.write(this, "CameraEx face detection start failed: " + error);
             }
             handler.removeCallbacks(previewSequenceFallback);
-            if (previewLumaSupported && detectionMode == EyeFocusSettings.DETECT_HUMAN) {
+            if (previewLumaSupported) {
                 handler.postDelayed(previewSequenceFallback, 1600L);
             } else {
                 startSonyPreviewReader();
@@ -688,35 +702,6 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     private void processSonyPreviewBitmap(Bitmap bitmap, boolean firstFrame) {
         long now = SystemClock.uptimeMillis();
-        boolean tryPetDetection = detectionMode == EyeFocusSettings.DETECT_PET
-                || (detectionMode == EyeFocusSettings.DETECT_AUTO && now - lastHumanFaceAt > 900L);
-        if (tryPetDetection && now - lastPetDetectionAt > 280L) {
-            lastPetDetectionAt = now;
-            android.graphics.PointF pet = PetEyeDetector.findEyePair(bitmap);
-            if (pet == null) {
-                resetPetCandidate();
-            } else {
-                Point target = new Point(Math.round(pet.x), Math.round(pet.y));
-                if (confirmPetCandidate(target, now)) {
-                    currentEye = target;
-                    sharpnessEye = copyPoint(target);
-                    lastEyeSeenAt = now;
-                    leftEyePoint = new Point(target.x - 35, target.y);
-                    rightEyePoint = new Point(target.x + 35, target.y);
-                    leftEyeForSharpness = copyPoint(leftEyePoint);
-                    rightEyeForSharpness = copyPoint(rightEyePoint);
-                    updateEyeOverlay();
-                    if (runtimeAutoEnabled && !manualOverride) trackEye(target);
-                    if (now - lastEyeLogAt > 2500L) {
-                        lastEyeLogAt = now;
-                        AppLog.write(this, "Stable pet-eye target confirmed after "
-                                + petCandidateFrames + " frames: " + target);
-                    }
-                }
-            }
-        } else if (!tryPetDetection) {
-            resetPetCandidate();
-        }
         Point left = copyPoint(leftEyeForSharpness);
         Point right = copyPoint(rightEyeForSharpness);
         boolean transitioned = false;
@@ -796,36 +781,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         return text.length() == 1 ? "0" + text : text;
     }
 
-    private void resetPetCandidate() {
-        petCandidatePoint = null;
-        petCandidateFrames = 0;
-        petCandidateStartedAt = 0L;
-    }
-
-    private boolean confirmPetCandidate(Point target, long now) {
-        if (petCandidatePoint == null || now - petCandidateStartedAt > 1600L) {
-            petCandidatePoint = new Point(target.x, target.y);
-            petCandidateFrames = 1;
-            petCandidateStartedAt = now;
-            return false;
-        }
-        int dx = target.x - petCandidatePoint.x;
-        int dy = target.y - petCandidatePoint.y;
-        if ((dx * dx) + (dy * dy) > (180 * 180)) {
-            petCandidatePoint = new Point(target.x, target.y);
-            petCandidateFrames = 1;
-            petCandidateStartedAt = now;
-            return false;
-        }
-        petCandidatePoint.x = (petCandidatePoint.x * 2 + target.x) / 3;
-        petCandidatePoint.y = (petCandidatePoint.y * 2 + target.y) / 3;
-        petCandidateFrames++;
-        int requiredFrames = detectionMode == EyeFocusSettings.DETECT_AUTO ? 5 : 4;
-        return petCandidateFrames >= requiredFrames;
-    }
-
     private void processFaces(FaceInfo[] faces) {
-        if (!resumed || cameraMenuOpen || cameraEx == null || detectionMode == EyeFocusSettings.DETECT_PET) return;
+        if (!resumed || cameraMenuOpen || cameraEx == null || capturing || shutterSequenceActive) return;
         if (faces == null || faces.length == 0) return;
 
         FaceInfo best = null;
@@ -845,8 +802,6 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             }
         }
         if (best == null) return;
-        lastHumanFaceAt = SystemClock.uptimeMillis();
-        resetPetCandidate();
 
         leftEyePoint = normalizePoint(best.leftEye);
         rightEyePoint = normalizePoint(best.rightEye);
@@ -1057,13 +1012,17 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 AppLog.write(this, "stopPreviewMagnification failed: " + error);
             }
         }
+        clearMagnificationState();
+        updateStatus(reason);
+    }
+
+    private void clearMagnificationState() {
         magnified = false;
         magnificationFactor = 100;
         selectedMagnificationLevel = 0;
         magnifierX = 0;
         magnifierY = 0;
         updateEyeOverlay();
-        updateStatus(reason);
     }
 
     private void moveMagnifier(int dx, int dy) {
@@ -1119,6 +1078,10 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private void capture() {
         if (cameraEx == null || normalCamera == null || capturing || !previewStarted) return;
         capturing = true;
+        if (previewSequenceRestart != null) {
+            handler.removeCallbacks(previewSequenceRestart);
+            previewSequenceRestart = null;
+        }
         long captureNow = SystemClock.uptimeMillis();
         lastCaptureEye = currentEye != null && lastEyeSeenAt > 0L
                 && captureNow - lastEyeSeenAt <= 1500L
@@ -1128,7 +1091,6 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 : "Capture zoom anchor saved from tracked eye: " + lastCaptureEye);
         handler.removeCallbacks(previewSequenceFallback);
         stopSonyPreviewReader();
-        stopMagnification("Returning to full frame for capture");
         manualOverride = false;
         try {
             if (faceDetectionStarted) {
@@ -1139,47 +1101,243 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             AppLog.write(this, "stopFaceDetection before capture: " + error);
         }
 
-        try {
-            normalCamera.setPreviewCallback(null);
-            AppLog.write(this, "Physical shutter pressed: calling Camera.takePicture");
-            normalCamera.takePicture(null, null, null);
-            previewStarted = false;
-            handler.postDelayed(new Runnable() {
-                public void run() {
-                    if (!resumed || normalCamera == null) return;
-                    try {
-                        normalCamera.setPreviewCallback(previewLumaSupported ? sharpnessPreviewCallback : null);
-                        normalCamera.startPreview();
-                        previewStarted = true;
-                        cameraEx.startFaceDetection(5);
-                        faceDetectionStarted = true;
-                        handler.removeCallbacks(previewSequenceFallback);
-                        if (previewLumaSupported && detectionMode == EyeFocusSettings.DETECT_HUMAN)
-                            handler.postDelayed(previewSequenceFallback, 1600L);
-                        else startSonyPreviewReader();
-                        AppLog.write(LiveViewActivity.this, "Preview and face detection restarted after capture");
-                        updateStatus("Capture requested - live view resumed");
-                    } catch (Throwable error) {
-                        AppLog.writeException(LiveViewActivity.this, "Preview restart after capture failed", error);
-                        updateStatus("Preview restart failed - exit and reopen");
-                    } finally {
-                        capturing = false;
+        final Camera captureCamera = normalCamera;
+        final boolean[] restartStarted = new boolean[] { false };
+        final boolean[] jpegCompleted = new boolean[] { false };
+        final Runnable restartPreview = new Runnable() {
+            public void run() {
+                if (restartStarted[0]) return;
+                restartStarted[0] = true;
+                if (!resumed || normalCamera != captureCamera || captureCamera == null) {
+                    capturing = false;
+                    return;
+                }
+                try {
+                    captureCamera.setPreviewCallback(shutterSequenceActive ? null
+                            : (previewLumaSupported ? sharpnessPreviewCallback : null));
+                    captureCamera.startPreview();
+                    previewStarted = true;
+                    if (shutterSequenceActive) {
+                        nextCaptureAllowedAt = SystemClock.uptimeMillis()
+                                + SHUTTER_PREVIEW_SETTLE_MS;
+                        AppLog.write(LiveViewActivity.this,
+                                "Preview started; next shutter request blocked for "
+                                + SHUTTER_PREVIEW_SETTLE_MS + "ms to allow A7 preview pipeline to settle");
+                    }
+                    if (!shutterSequenceActive) {
+                        try {
+                            cameraEx.startFaceDetection(5);
+                            faceDetectionStarted = true;
+                        } catch (Throwable faceError) {
+                            faceDetectionStarted = false;
+                            AppLog.write(LiveViewActivity.this,
+                                    "Face detection restart after capture failed: " + faceError);
+                        }
+                    } else {
+                        faceDetectionStarted = false;
+                    }
+                    handler.removeCallbacks(previewSequenceFallback);
+                    if (!shutterSequenceActive && previewLumaSupported) {
+                        handler.postDelayed(previewSequenceFallback, 1600L);
+                    } else if (!shutterSequenceActive) {
+                        // Give the still-capture pipeline time to settle before reopening
+                        // Sony's secondary CameraSequence preview reader.
+                        if (previewSequenceRestart != null)
+                            handler.removeCallbacks(previewSequenceRestart);
+                        previewSequenceRestart = new Runnable() {
+                            public void run() {
+                                previewSequenceRestart = null;
+                                if (resumed && previewStarted && !capturing && cameraEx != null)
+                                    startSonyPreviewReader();
+                            }
+                        };
+                        handler.postDelayed(previewSequenceRestart, 1500L);
+                    }
+                    AppLog.write(LiveViewActivity.this, shutterSequenceActive
+                            ? "Preview restarted in shutter-sequence mode; eye tracking remains disabled"
+                            : "Preview and face detection restarted after JPEG callback");
+                    updateStatus(shutterSequenceActive
+                            ? "Full frame locked - press shutter again or hold for continuous shots"
+                            : "Capture complete - live view resumed");
+                } catch (Throwable error) {
+                    AppLog.writeException(LiveViewActivity.this,
+                            "Preview restart after capture failed", error);
+                    updateStatus("Preview restart failed - exit and reopen");
+                } finally {
+                    capturing = false;
+                    if (jpegCompleted[0] && shutterSequenceActive
+                            && (queuedShutterPresses > 0 || shutterHeld)) {
+                        scheduleNextShutterCapture();
                     }
                 }
-            }, 1200L);
-        } catch (Throwable error) {
-            capturing = false;
-            AppLog.writeException(this, "Capture request failed", error);
-            updateStatus("Capture failed: " + error.getClass().getSimpleName());
+            }
+        };
+        final Runnable captureTimeout = new Runnable() {
+            public void run() {
+                if (!capturing || restartStarted[0]) return;
+                AppLog.write(LiveViewActivity.this,
+                        "JPEG callback timeout after 8000ms; stopping shutter sequence and attempting preview recovery");
+                shutterHeld = false;
+                queuedShutterPresses = 0;
+                restartPreview.run();
+            }
+        };
+
+        final Runnable takePictureRequest = new Runnable() {
+            public void run() {
+                if (!capturing || cameraEx == null || normalCamera != captureCamera) return;
+                try {
+                    captureCamera.setPreviewCallback(null);
+                    AppLog.write(LiveViewActivity.this,
+                            "Physical shutter pressed: calling Camera.takePicture with JPEG completion callback");
+                    captureCamera.takePicture(null, null, new Camera.PictureCallback() {
+                        public void onPictureTaken(byte[] data, Camera camera) {
+                            jpegCompleted[0] = true;
+                            AppLog.write(LiveViewActivity.this, "JPEG callback received; bytes="
+                                    + (data == null ? 0 : data.length));
+                            handler.removeCallbacks(captureTimeout);
+                            // The JPEG callback confirms capture completion. Allow the Sony
+                            // still pipeline a little longer to settle before restarting preview.
+                            handler.postDelayed(restartPreview, 1000L);
+                        }
+                    });
+                    previewStarted = false;
+                    handler.postDelayed(captureTimeout, 8000L);
+                } catch (Throwable error) {
+                    handler.removeCallbacks(captureTimeout);
+                    restartStarted[0] = true;
+                    capturing = false;
+                    AppLog.writeException(LiveViewActivity.this, "Capture request failed", error);
+                    shutterHeld = false;
+                    queuedShutterPresses = 0;
+                    updateStatus("Capture failed: " + error.getClass().getSimpleName());
+                    try {
+                        captureCamera.setPreviewCallback(shutterSequenceActive ? null
+                                : (previewLumaSupported ? sharpnessPreviewCallback : null));
+                        captureCamera.startPreview();
+                        previewStarted = true;
+                        if (shutterSequenceActive) {
+                            nextCaptureAllowedAt = SystemClock.uptimeMillis()
+                                    + SHUTTER_PREVIEW_SETTLE_MS;
+                            AppLog.write(LiveViewActivity.this,
+                                    "Preview recovery started; delaying next shutter request by "
+                                    + SHUTTER_PREVIEW_SETTLE_MS + "ms");
+                        }
+                        if (!shutterSequenceActive) {
+                            try {
+                                cameraEx.startFaceDetection(5);
+                                faceDetectionStarted = true;
+                            } catch (Throwable faceError) {
+                                faceDetectionStarted = false;
+                                AppLog.write(LiveViewActivity.this,
+                                        "Face detection recovery after capture failure failed: " + faceError);
+                            }
+                        }
+                        if (!shutterSequenceActive && previewLumaSupported) {
+                            handler.postDelayed(previewSequenceFallback, 1600L);
+                        } else if (!shutterSequenceActive) {
+                            if (previewSequenceRestart != null)
+                                handler.removeCallbacks(previewSequenceRestart);
+                            previewSequenceRestart = new Runnable() {
+                                public void run() {
+                                    previewSequenceRestart = null;
+                                    if (resumed && previewStarted && !capturing && cameraEx != null)
+                                        startSonyPreviewReader();
+                                }
+                            };
+                            handler.postDelayed(previewSequenceRestart, 1500L);
+                        }
+                    } catch (Throwable restartError) {
+                        AppLog.writeException(LiveViewActivity.this,
+                                "Preview recovery after capture request failure failed", restartError);
+                    }
+                }
+            }
+        };
+
+        // CameraEx magnification is asynchronous on this body. Do not issue the
+        // next still request until the native listener confirms the full-frame state.
+        if (magnified && cameraEx != null) {
+            pendingCaptureAfterMagnificationStop = takePictureRequest;
+            magnificationStopTimeout = new Runnable() {
+                public void run() {
+                    final Runnable pendingCapture = pendingCaptureAfterMagnificationStop;
+                    if (pendingCapture == null) return;
+                    pendingCaptureAfterMagnificationStop = null;
+                    magnificationStopTimeout = null;
+                    clearMagnificationState();
+                    AppLog.write(LiveViewActivity.this,
+                            "Magnification-off callback not received within 900ms; continuing with fallback");
+                    handler.postDelayed(pendingCapture, 150L);
+                }
+            };
+            handler.postDelayed(magnificationStopTimeout, 900L);
             try {
-                normalCamera.setPreviewCallback(previewLumaSupported ? sharpnessPreviewCallback : null);
-                normalCamera.startPreview();
-                previewStarted = true;
-                if (previewLumaSupported && detectionMode == EyeFocusSettings.DETECT_HUMAN)
-                    handler.postDelayed(previewSequenceFallback, 1600L);
-                else startSonyPreviewReader();
-            } catch (Throwable ignored) {}
+                AppLog.write(this,
+                        "Requesting native magnification stop; waiting for disabled callback before capture");
+                cameraEx.stopPreviewMagnification();
+            } catch (Throwable error) {
+                handler.removeCallbacks(magnificationStopTimeout);
+                magnificationStopTimeout = null;
+                pendingCaptureAfterMagnificationStop = null;
+                clearMagnificationState();
+                AppLog.write(this, "Native magnification stop failed; continuing capture: " + error);
+                handler.postDelayed(takePictureRequest, 150L);
+            }
+        } else {
+            clearMagnificationState();
+            takePictureRequest.run();
         }
+    }
+
+    private void scheduleNextShutterCapture() {
+        if (nextShutterCapture != null) return;
+        nextShutterCapture = new Runnable() {
+            public void run() {
+                nextShutterCapture = null;
+                if (!resumed || !shutterSequenceActive || capturing || !previewStarted
+                        || cameraEx == null || normalCamera == null) return;
+                long remaining = nextCaptureAllowedAt - SystemClock.uptimeMillis();
+                if (remaining > 0L) {
+                    AppLog.write(LiveViewActivity.this,
+                            "Deferring next shutter request; A7 preview still settling for "
+                            + remaining + "ms");
+                    nextShutterCapture = this;
+                    handler.postDelayed(this, remaining);
+                    return;
+                }
+                if (queuedShutterPresses > 0) {
+                    queuedShutterPresses--;
+                    AppLog.write(LiveViewActivity.this,
+                            "Starting queued shutter press; remaining queued=" + queuedShutterPresses);
+                    capture();
+                } else if (shutterHeld) {
+                    AppLog.write(LiveViewActivity.this,
+                            "Shutter remains held; starting next continuous frame");
+                    capture();
+                }
+            }
+        };
+        long remaining = nextCaptureAllowedAt - SystemClock.uptimeMillis();
+        long delay = Math.max(700L, remaining);
+        AppLog.write(this, "Next burst frame scheduled in " + delay
+                + "ms (minimum preview-ready interval=" + SHUTTER_PREVIEW_SETTLE_MS + "ms)");
+        handler.postDelayed(nextShutterCapture, delay);
+    }
+
+    private void requestShutterCapture() {
+        shutterSequenceActive = true;
+        manualOverride = true;
+        long remaining = nextCaptureAllowedAt - SystemClock.uptimeMillis();
+        if (capturing || !previewStarted || remaining > 0L) {
+            queuedShutterPresses++;
+            AppLog.write(this, "Shutter press queued; capturing=" + capturing
+                    + " previewStarted=" + previewStarted + " previewSettleRemainingMs="
+                    + Math.max(0L, remaining) + " queued=" + queuedShutterPresses);
+            if (!capturing && previewStarted) scheduleNextShutterCapture();
+            return;
+        }
+        capture();
     }
 
     private void stopPreviewOnly() {
@@ -1198,6 +1356,15 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     private void releaseCamera() {
         handler.removeCallbacks(previewSequenceFallback);
+        if (nextShutterCapture != null) handler.removeCallbacks(nextShutterCapture);
+        nextShutterCapture = null;
+        nextCaptureAllowedAt = 0L;
+        shutterHeld = false;
+        shutterSequenceActive = false;
+        queuedShutterPresses = 0;
+        if (magnificationStopTimeout != null) handler.removeCallbacks(magnificationStopTimeout);
+        magnificationStopTimeout = null;
+        pendingCaptureAfterMagnificationStop = null;
         stopSonyPreviewReader();
         if (cameraEx != null) {
             try { cameraEx.stopFaceDetection(); } catch (Throwable ignored) {}
@@ -1379,9 +1546,11 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         String previewText = previewCallbackSeen ? "ANDROID PREVIEW"
                 : (previewSequenceFrameSeen ? "SONY PREVIEW"
                 : (previewSequenceFailed ? "PREVIEW DATA UNAVAILABLE" : "WAITING FOR PREVIEW DATA"));
+        final String controls = shutterSequenceActive
+                ? "SHUTTER: tap for photo  |  HOLD: continuous  |  RELEASE: stop"
+                : "FN: AUTO  ENTER: manual/resume  ARROWS: move  SHUTTER: capture";
         final String text = message + "\n" + focusText + "  " + holdText
-                + "  |  " + previewText
-                + "\nFN: AUTO  ENTER: manual/resume  ARROWS: move  SHUTTER: capture";
+                + "  |  " + previewText + "\n" + controls;
         if (statusView != null) statusView.setText(text);
     }
 
@@ -1414,6 +1583,11 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             boolean pressed = isScalarKeyPressed(ScalarInput.ISV_KEY_PLAY)
                     || isScalarKeyPressed(ScalarInput.ISV_KEY_IR_PLAY)
                     || isScalarKeyPressed(ScalarInput.ISV_KEY_PREVIEW);
+            if (shutterHeld && isScalarKeyKnownReleased(ScalarInput.ISV_KEY_S2)) {
+                shutterHeld = false;
+                AppLog.write(LiveViewActivity.this,
+                        "Shutter key-status polling detected release; continuous capture will stop");
+            }
             if (pressed && !polledPlayPressed && !reviewOpening && !cameraMenuOpen) {
                 lastEventKeyCode = ScalarInput.ISV_KEY_PLAY;
                 lastEventScanCode = 0;
@@ -1431,6 +1605,16 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             KeyStatus status = ScalarInput.getKeyStatus(scalarKey);
             return status != null && status.valid == ScalarInput.VALID
                     && status.status == ScalarInput.STATUS_ON;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private boolean isScalarKeyKnownReleased(int scalarKey) {
+        try {
+            KeyStatus status = ScalarInput.getKeyStatus(scalarKey);
+            return status != null && status.valid == ScalarInput.VALID
+                    && status.status != ScalarInput.STATUS_ON;
         } catch (Throwable ignored) {
             return false;
         }
@@ -1477,7 +1661,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     || isKey(event, ScalarInput.ISV_KEY_DELETE, -1)
                     || isKey(event, ScalarInput.ISV_KEY_SK2, -1)
                     || isKey(event, ScalarInput.ISV_KEY_S1_1, -1)
-                    || isKey(event, ScalarInput.ISV_KEY_S2, -1)
+                    || isKey(event, ScalarInput.ISV_KEY_S2, KeyEvent.KEYCODE_CAMERA)
                     || isKey(event, ScalarInput.ISV_KEY_FN, -1)
                     || isKey(event, ScalarInput.ISV_KEY_ENTER, KeyEvent.KEYCODE_ENTER)
                     || isKey(event, ScalarInput.ISV_KEY_LEFT, KeyEvent.KEYCODE_DPAD_LEFT)
@@ -1487,6 +1671,11 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     || event.getKeyCode() == KeyEvent.KEYCODE_DPAD_CENTER) {
                 return onKeyDown(event.getKeyCode(), event);
             }
+        } else if (event.getAction() == KeyEvent.ACTION_UP
+                && isKey(event, ScalarInput.ISV_KEY_S2, KeyEvent.KEYCODE_CAMERA)) {
+            shutterHeld = false;
+            AppLog.write(this, "Shutter released; continuous capture will stop after the current frame");
+            return true;
         }
         return super.dispatchKeyEvent(event);
     }
@@ -1525,8 +1714,12 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             // Do not invoke autofocus: EyeFocus is deliberately a manual-focus assistant.
             return true;
         }
-        if (isKey(event, ScalarInput.ISV_KEY_S2, -1)) {
-            if (event.getRepeatCount() == 0) capture();
+        if (isKey(event, ScalarInput.ISV_KEY_S2, KeyEvent.KEYCODE_CAMERA)) {
+            if (event.getRepeatCount() == 0) {
+                shutterHeld = true;
+                AppLog.write(this, "Shutter pressed; entering full-frame capture sequence");
+                requestShutterCapture();
+            }
             return true;
         }
         if (isKey(event, ScalarInput.ISV_KEY_FN, -1)) {

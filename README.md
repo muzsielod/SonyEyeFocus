@@ -1,6 +1,6 @@
 # Sony EyeFocus
 
-Native PlayMemories Camera App prototype for the original Sony α7 (ILCE-7).
+Native PlayMemories Camera App prototype for the original Sony α7 (ILCE-7), using Sony's built-in human face-detection metadata.
 
 The application is intended to assist **manual focus** by reading Sony's native face/eye metadata and positioning the camera's built-in preview magnifier on the selected eye.
 
@@ -13,7 +13,7 @@ The application is intended to assist **manual focus** by reading Sony's native 
 ## Development
 The initial prototype is developed on the `prototype/native-eye-assist` branch. It includes:
 - Native camera live view.
-- Sony `CameraEx` face-detection listener and `FaceInfo.leftEye/rightEye` tracking.
+- Sony `CameraEx` human face-detection listener and `FaceInfo.leftEye/rightEye` tracking (no software pet/automatic detection mode).
 - Sony preview magnification API.
 - Equal-sized, score-free eye markers that disappear while zoomed.
 - Native MENU key passthrough and in-app photo review launched with PLAY.

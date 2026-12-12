@@ -306,10 +306,9 @@ public final class ImageReviewActivity extends Activity {
             FaceDetector.Face[] faces = new FaceDetector.Face[MAX_FACES];
             int faceCount = detector.findFaces(detectorBitmap, faces);
             FaceDetector.Face bestFace = null;
-            boolean petOnly = EyeFocusSettings.detectionMode(this) == EyeFocusSettings.DETECT_PET;
             float bestFaceScore = -1.0f;
 
-            for (int i = 0; !petOnly && i < faceCount; i++) {
+            for (int i = 0; i < faceCount; i++) {
                 FaceDetector.Face face = faces[i];
                 if (face == null || face.confidence() < 0.30f) continue;
                 float eyeDistance = face.eyesDistance();
@@ -321,16 +320,8 @@ public final class ImageReviewActivity extends Activity {
             }
 
             if (bestFace == null) {
-                if (EyeFocusSettings.detectionMode(this) != EyeFocusSettings.DETECT_HUMAN) {
-                    android.graphics.PointF pet = PetEyeDetector.findEyePair(detectorBitmap);
-                    if (pet != null) {
-                        setAnchorFromUprightImage(clamp01(pet.x / 2000.0f + 0.5f), clamp01(pet.y / 2000.0f + 0.5f));
-                        anchorDescription = "heuristic pet eye";
-                        return;
-                    }
-                }
                 anchorDescription = "image centre";
-                AppLog.write(this, "Photo review face/pet detection: no target; using centre");
+                AppLog.write(this, "Photo review human face detection: no target; using centre");
                 return;
             }
 
