@@ -21,7 +21,7 @@ public final class MainActivity extends Activity {
     private static final long DELETE_LONG_PRESS_MS = 850L;
 
     private final Handler handler = new Handler();
-    private final TextView[] rows = new TextView[6];
+    private final TextView[] rows = new TextView[9];
     private LinearLayout menu;
     private ScrollView menuScroll;
     private TextView footer;
@@ -78,7 +78,8 @@ public final class MainActivity extends Activity {
         menu = new LinearLayout(this);
         menu.setOrientation(LinearLayout.VERTICAL);
         String[] labels = new String[] {
-                "START LIVE VIEW", "EYE SELECTION", "TRACKING SENSITIVITY",
+                "START LIVE VIEW", "HALF-PRESS EYE MAGNIFIER", "MAGNIFICATION LEVEL",
+                "MIN SHUTTER SPEED", "EYE SELECTION", "TRACKING SENSITIVITY",
                 "EYE-LOSS HOLD TIME", "VIEW LAST PHOTO", "EXIT APP"
         };
         for (int i = 0; i < labels.length; i++) {
@@ -104,16 +105,24 @@ public final class MainActivity extends Activity {
     private void renderMenu() {
         for (int i = 0; i < rows.length; i++) {
             String value = "";
-            if (i == 1) value = "   " + EyeFocusSettings.eyeLabel(EyeFocusSettings.eyeSelection(this));
-            if (i == 2) value = "   " + EyeFocusSettings.sensitivityLabel(EyeFocusSettings.sensitivity(this));
-            if (i == 3) value = "   " + EyeFocusSettings.eyeLossHoldLabel(EyeFocusSettings.eyeLossHoldSeconds(this));
+            if (i == 1) value = EyeFocusSettings.halfPressMagnification(this)
+                    ? "   HALF-PRESS ONLY" : "   AUTO";
+            if (i == 2) value = "   " + EyeFocusSettings.magnificationLabel(EyeFocusSettings.magnificationChoice(this));
+            if (i == 3) value = "   " + EyeFocusSettings.minAutoIsoShutterLabel(
+                    EyeFocusSettings.minAutoIsoShutterDenominator(this));
+            if (i == 4) value = "   " + EyeFocusSettings.eyeLabel(EyeFocusSettings.eyeSelection(this));
+            if (i == 5) value = "   " + EyeFocusSettings.sensitivityLabel(EyeFocusSettings.sensitivity(this));
+            if (i == 6) value = "   " + EyeFocusSettings.eyeLossHoldLabel(EyeFocusSettings.eyeLossHoldSeconds(this));
             String label;
             switch (i) {
                 case 0: label = "START LIVE VIEW"; break;
-                case 1: label = "EYE SELECTION" + value; break;
-                case 2: label = "TRACKING SENSITIVITY" + value; break;
-                case 3: label = "EYE-LOSS HOLD TIME" + value; break;
-                case 4: label = "VIEW LAST PHOTO"; break;
+                case 1: label = "MAGNIFICATION MODE" + value; break;
+                case 2: label = "MAGNIFICATION LEVEL" + value; break;
+                case 3: label = "AUTO ISO MIN SHUTTER" + value; break;
+                case 4: label = "EYE SELECTION" + value; break;
+                case 5: label = "TRACKING SENSITIVITY" + value; break;
+                case 6: label = "EYE-LOSS HOLD TIME" + value; break;
+                case 7: label = "VIEW LAST PHOTO"; break;
                 default: label = "EXIT APP"; break;
             }
             rows[i].setText((i == selected ? "▶  " : "   ") + label);
@@ -145,10 +154,20 @@ public final class MainActivity extends Activity {
 
     private void changeSelected(int direction) {
         if (selected == 1) {
-            EyeFocusSettings.setEyeSelection(this, (EyeFocusSettings.eyeSelection(this) + direction + 3) % 3);
+            EyeFocusSettings.setHalfPressMagnification(this,
+                    !EyeFocusSettings.halfPressMagnification(this));
         } else if (selected == 2) {
-            EyeFocusSettings.setSensitivity(this, (EyeFocusSettings.sensitivity(this) + direction + 3) % 3);
+            EyeFocusSettings.setMagnificationChoice(this,
+                    (EyeFocusSettings.magnificationChoice(this) + direction + 4) % 4);
         } else if (selected == 3) {
+            EyeFocusSettings.setMinAutoIsoShutterDenominator(this,
+                    EyeFocusSettings.nextMinAutoIsoShutterDenominator(
+                            EyeFocusSettings.minAutoIsoShutterDenominator(this), direction));
+        } else if (selected == 4) {
+            EyeFocusSettings.setEyeSelection(this, (EyeFocusSettings.eyeSelection(this) + direction + 3) % 3);
+        } else if (selected == 5) {
+            EyeFocusSettings.setSensitivity(this, (EyeFocusSettings.sensitivity(this) + direction + 3) % 3);
+        } else if (selected == 6) {
             int[] holds = new int[] { 3, 4, 5, 0 };
             int current = EyeFocusSettings.eyeLossHoldSeconds(this);
             int index = 0;
@@ -164,9 +183,9 @@ public final class MainActivity extends Activity {
     private void activateSelected() {
         if (selected == 0) {
             startLiveView();
-        } else if (selected >= 1 && selected <= 3) {
+        } else if (selected >= 1 && selected <= 6) {
             changeSelected(1);
-        } else if (selected == 4) {
+        } else if (selected == 7) {
             openPhotoViewer(true);
         } else {
             confirmExit();
