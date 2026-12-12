@@ -1308,11 +1308,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                                     + SHUTTER_PREVIEW_SETTLE_MS + "ms");
                         }
                         resumePreviewTracking();
-                        openPendingPhotoReview();
                     } catch (Throwable restartError) {
                         AppLog.writeException(LiveViewActivity.this,
                                 "Preview recovery after capture request failure failed", restartError);
-                        openPendingPhotoReview();
                     }
                 }
             }
