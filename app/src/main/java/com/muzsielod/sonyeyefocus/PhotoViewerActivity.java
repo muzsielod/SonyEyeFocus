@@ -13,7 +13,6 @@ import android.view.KeyEvent;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.ImageView;
-import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import com.github.ma1co.openmemories.framework.ImageInfo;
@@ -82,6 +81,7 @@ public final class PhotoViewerActivity extends Activity {
         statusView.setPadding(dp(8), dp(6), dp(8), dp(6));
         statusView.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
         statusView.setMaxLines(4);
+        statusView.setEllipsize(android.text.TextUtils.TruncateAt.END);
         statusView.setText("LOADING PHOTO PREVIEW...");
         FrameLayout.LayoutParams status = new FrameLayout.LayoutParams(dp(248), -2,
                 Gravity.BOTTOM | Gravity.RIGHT);
@@ -93,7 +93,7 @@ public final class PhotoViewerActivity extends Activity {
     }
 
     private void loadLatestPhoto() {
-        statusView.setText("Loading latest photo preview...");
+        statusView.setText("LOADING PHOTO PREVIEW...");
         new Thread(new Runnable() {
             public void run() {
                 Bitmap bitmap = null;
@@ -145,7 +145,7 @@ public final class PhotoViewerActivity extends Activity {
                             return;
                         }
                         if (loadedPreview == null) {
-                            statusView.setText("PHOTO PREVIEW UNAVAILABLE\\n"
+                            statusView.setText("PHOTO PREVIEW UNAVAILABLE\n"
                                     + (loadedMessage == null ? "No photo available" : loadedMessage)
                                     + "\\nS1 / PLAY / ENTER / DELETE: BACK");
                             return;
