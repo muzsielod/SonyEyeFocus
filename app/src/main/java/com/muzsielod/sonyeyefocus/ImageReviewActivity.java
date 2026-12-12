@@ -288,9 +288,10 @@ public final class ImageReviewActivity extends Activity {
             FaceDetector.Face[] faces = new FaceDetector.Face[MAX_FACES];
             int faceCount = detector.findFaces(detectorBitmap, faces);
             FaceDetector.Face bestFace = null;
+            boolean petOnly = EyeFocusSettings.detectionMode(this) == EyeFocusSettings.DETECT_PET;
             float bestFaceScore = -1.0f;
 
-            for (int i = 0; i < faceCount; i++) {
+            for (int i = 0; !petOnly && i < faceCount; i++) {
                 FaceDetector.Face face = faces[i];
                 if (face == null || face.confidence() < 0.30f) continue;
                 float eyeDistance = face.eyesDistance();
