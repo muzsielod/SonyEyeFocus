@@ -605,7 +605,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     AppLog.write(this, "WARNING: camera read-back mode did not match request");
                 } else if (chosen != null && (verifiedValue == null
                         || Math.abs((verifiedValue.first.intValue() / (double) verifiedValue.second.intValue())
-                                - (chosen.first.intValue() / (double) chosen.second.intValue())) > 0.0000001) {
+                                - (chosen.first.intValue() / (double) chosen.second.intValue())) > 0.0000001)) {
                     updateStatus("Camera did not confirm the requested minimum shutter speed");
                     AppLog.write(this, "WARNING: camera read-back value did not match request");
                 }
