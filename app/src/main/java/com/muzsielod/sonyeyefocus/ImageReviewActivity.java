@@ -12,6 +12,7 @@ import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.SystemClock;
 import android.provider.BaseColumns;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -31,6 +32,8 @@ import com.sony.scalar.sysutil.ScalarInput;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public final class ImageReviewActivity extends Activity {
     private static final int[] ZOOM_LEVELS = new int[] { 1, 2, 4, 8 };
@@ -38,7 +41,6 @@ public final class ImageReviewActivity extends Activity {
     private static final int MAX_FACES = 5;
 
     private Uri imagesUri;
-    private Cursor imagesCursor;
     private long[] imageIds = new long[0];
     private String[] imageNames = new String[0];
     private int selectedIndex;
@@ -54,6 +56,10 @@ public final class ImageReviewActivity extends Activity {
     private boolean screenNailFallback;
 
     private final Handler handler = new Handler();
+    private final ExecutorService imageWorker = Executors.newSingleThreadExecutor();
+    private volatile int imageGeneration;
+    private volatile int frameRequest;
+    private boolean destroyed;
     private boolean resumed;
     private boolean polledPlayPressed;
 
@@ -81,6 +87,36 @@ public final class ImageReviewActivity extends Activity {
     private float subjectAnchorX = 0.5f;
     private float subjectAnchorY = 0.5f;
     private String anchorDescription = "image centre";
+    private boolean subjectAnchorReady;
+    private boolean pendingEyeZoom;
+
+    private static final class ImageAnchor {
+        final float x;
+        final float y;
+        final String description;
+
+        ImageAnchor(float x, float y, String description) {
+            this.x = x;
+            this.y = y;
+            this.description = description;
+        }
+    }
+
+    private static final class LoadedImage {
+        BitmapRegionDecoder decoder;
+        int width;
+        int height;
+        int orientation;
+        boolean screenNailFallback;
+        ImageAnchor anchor;
+        Throwable error;
+    }
+
+    private static final class ImageIndex {
+        long[] ids;
+        String[] names;
+        Throwable error;
+    }
 
     @Override
     protected void onCreate(Bundle state) {
@@ -95,12 +131,11 @@ public final class ImageReviewActivity extends Activity {
         capturedEyeY = clamp01(getIntent().getFloatExtra("eye_anchor_y", 0.5f));
 
         buildUi();
-        loadImageIndex();
+        int restoredIndex = 0;
         if (state != null) {
-            int restored = state.getInt("selected_index", 0);
-            if (restored >= 0 && restored < imageIds.length) selectedIndex = restored;
+            restoredIndex = state.getInt("selected_index", 0);
         }
-        showSelectedImage();
+        loadImageIndex(restoredIndex);
     }
 
     private void buildUi() {
@@ -122,52 +157,91 @@ public final class ImageReviewActivity extends Activity {
         setContentView(root);
     }
 
-    private void loadImageIndex() {
+    private void loadImageIndex(final int restoredIndex) {
         imagesUri = AvindexStore.Images.Media.EXTERNAL_CONTENT_URI;
-        try {
-            imagesCursor = getContentResolver().query(imagesUri,
-                    new String[] { BaseColumns._ID, AvindexStore.Images.Media.DATA },
-                    null, null, AvindexStore.Images.Media.CONTENT_CREATED_UTC_DATE_TIME + " DESC");
-            if (imagesCursor == null) throw new IllegalStateException("Avindex returned no cursor");
+        final Uri uri = imagesUri;
+        infoView.setText("Finding recent photos...\nPLAY or DELETE: return to live view");
+        imageWorker.execute(new Runnable() {
+            public void run() {
+                long startedAt = SystemClock.uptimeMillis();
+                ImageIndex index = new ImageIndex();
+                Cursor cursor = null;
+                try {
+                    cursor = getContentResolver().query(uri,
+                            new String[] { BaseColumns._ID, AvindexStore.Images.Media.DATA },
+                            null, null, AvindexStore.Images.Media.CONTENT_CREATED_UTC_DATE_TIME + " DESC");
+                    if (cursor == null) throw new IllegalStateException("Avindex returned no cursor");
 
-            ArrayList<Long> ids = new ArrayList<Long>();
-            ArrayList<String> names = new ArrayList<String>();
-            int idColumn = imagesCursor.getColumnIndex(BaseColumns._ID);
-            int dataColumn = imagesCursor.getColumnIndex(AvindexStore.Images.Media.DATA);
-            while (imagesCursor.moveToNext()) {
-                if (idColumn < 0) continue;
-                ids.add(Long.valueOf(imagesCursor.getLong(idColumn)));
-                String path = dataColumn >= 0 ? imagesCursor.getString(dataColumn) : null;
-                if (path == null) {
-                    names.add("Photo " + ids.size());
-                } else {
-                    int slash = path.lastIndexOf('/');
-                    names.add(slash >= 0 ? path.substring(slash + 1) : path);
+                    ArrayList<Long> ids = new ArrayList<Long>();
+                    ArrayList<String> names = new ArrayList<String>();
+                    int idColumn = cursor.getColumnIndex(BaseColumns._ID);
+                    int dataColumn = cursor.getColumnIndex(AvindexStore.Images.Media.DATA);
+                    while (cursor.moveToNext()) {
+                        if (idColumn < 0) continue;
+                        ids.add(Long.valueOf(cursor.getLong(idColumn)));
+                        String path = dataColumn >= 0 ? cursor.getString(dataColumn) : null;
+                        if (path == null) {
+                            names.add("Photo " + ids.size());
+                        } else {
+                            int slash = path.lastIndexOf('/');
+                            names.add(slash >= 0 ? path.substring(slash + 1) : path);
+                        }
+                        if (ids.size() >= 80) break;
+                    }
+
+                    index.ids = new long[ids.size()];
+                    index.names = new String[names.size()];
+                    for (int i = 0; i < ids.size(); i++) {
+                        index.ids[i] = ids.get(i).longValue();
+                        index.names[i] = names.get(i);
+                    }
+                } catch (Throwable error) {
+                    index.error = error;
+                    AppLog.write(ImageReviewActivity.this, "Image review index failed: " + error);
+                } finally {
+                    if (cursor != null) {
+                        try { cursor.close(); } catch (Throwable ignored) {}
+                    }
                 }
-                if (ids.size() >= 80) break;
-            }
 
-            imageIds = new long[ids.size()];
-            imageNames = new String[names.size()];
-            for (int i = 0; i < ids.size(); i++) {
-                imageIds[i] = ids.get(i).longValue();
-                imageNames[i] = names.get(i);
+                final ImageIndex result = index;
+                final long elapsed = SystemClock.uptimeMillis() - startedAt;
+                handler.post(new Runnable() {
+                    public void run() {
+                        if (destroyed) return;
+                        if (result.error != null) {
+                            infoView.setText("Photo review is unavailable.\n"
+                                    + result.error.getClass().getSimpleName()
+                                    + "\nPLAY or DELETE: return to live view");
+                            AppLog.write(ImageReviewActivity.this,
+                                    "Photo review index failed elapsedMs=" + elapsed);
+                            return;
+                        }
+                        imageIds = result.ids;
+                        imageNames = result.names;
+                        selectedIndex = restoredIndex >= 0 && restoredIndex < imageIds.length
+                                ? restoredIndex : 0;
+                        AppLog.write(ImageReviewActivity.this, "Photo review index loaded count="
+                                + imageIds.length + " elapsedMs=" + elapsed);
+                        showSelectedImage();
+                    }
+                });
             }
-        } catch (Throwable error) {
-            AppLog.write(this, "Image review index failed: " + error);
-            infoView.setText("Photo review is unavailable.\n" + error.getClass().getSimpleName()
-                    + "\nPLAY or DELETE: return to live view");
-        }
+        });
     }
 
     private void showSelectedImage() {
         recycleCurrentImage();
+        final int generation = ++imageGeneration;
+        frameRequest++;
         zoomIndex = 0;
         anchorX = 0.5f;
         anchorY = 0.5f;
         subjectAnchorX = 0.5f;
         subjectAnchorY = 0.5f;
         anchorDescription = "image centre";
+        subjectAnchorReady = false;
+        pendingEyeZoom = false;
 
         if (imageIds.length == 0) {
             imageView.setImageDrawable(null);
@@ -175,47 +249,166 @@ public final class ImageReviewActivity extends Activity {
             return;
         }
 
-        try {
-            imageOrientation = readOrientation(imageIds[selectedIndex]);
-            screenNailFallback = false;
-            currentDecoder = openFullResolutionDecoder(imageIds[selectedIndex]);
+        final long imageId = imageIds[selectedIndex];
+        final boolean useCapturedAnchor = capturedEyeAnchorAvailable && selectedIndex == 0;
+        final float capturedX = capturedEyeX;
+        final float capturedY = capturedEyeY;
+        infoView.setText("Loading " + imageNames[selectedIndex]
+                + "\nPLAY or DELETE: return to live view");
+        imageWorker.execute(new Runnable() {
+            public void run() {
+                final LoadedImage loaded = loadImage(imageId, useCapturedAnchor, capturedX, capturedY);
+                handler.post(new Runnable() {
+                    public void run() {
+                        if (destroyed || generation != imageGeneration) {
+                            recycleLoadedImage(loaded);
+                            return;
+                        }
+                        if (loaded.error != null) {
+                            imageView.setImageDrawable(null);
+                            infoView.setText(imageNames[selectedIndex] + "\nPreview unavailable: "
+                                    + loaded.error.getClass().getSimpleName()
+                                    + "\nLEFT/RIGHT or dial: previous/next    PLAY or DELETE: return");
+                            AppLog.write(ImageReviewActivity.this,
+                                    "Image review failed for id=" + imageId + ": " + loaded.error);
+                            return;
+                        }
 
-            if (currentDecoder == null) {
+                        currentDecoder = loaded.decoder;
+                        sourceWidth = loaded.width;
+                        sourceHeight = loaded.height;
+                        imageOrientation = loaded.orientation;
+                        screenNailFallback = loaded.screenNailFallback;
+                        anchorX = loaded.anchor.x;
+                        anchorY = loaded.anchor.y;
+                        subjectAnchorX = anchorX;
+                        subjectAnchorY = anchorY;
+                        anchorDescription = loaded.anchor.description;
+                        subjectAnchorReady = useCapturedAnchor;
+                        if (pendingEyeZoom && subjectAnchorReady) {
+                            pendingEyeZoom = false;
+                            anchorX = subjectAnchorX;
+                            anchorY = subjectAnchorY;
+                            zoomIndex = ZOOM_LEVELS.length - 1;
+                        }
+                        updateInfo();
+                        imageView.post(new Runnable() {
+                            public void run() {
+                                if (!destroyed && generation == imageGeneration
+                                        && currentDecoder == loaded.decoder) {
+                                    renderCurrentFrame();
+                                    if (!useCapturedAnchor && generation == imageGeneration
+                                            && currentDecoder == loaded.decoder) {
+                                        detectImageAnchorInBackground(imageId, generation,
+                                                loaded.decoder, loaded.width, loaded.height,
+                                                loaded.orientation);
+                                    }
+                                }
+                            }
+                        });
+                    }
+                });
+            }
+        });
+    }
+
+    private LoadedImage loadImage(long imageId, boolean useCapturedAnchor,
+                                  float capturedX, float capturedY) {
+        long startedAt = SystemClock.uptimeMillis();
+        LoadedImage loaded = new LoadedImage();
+        BitmapRegionDecoder decoder = null;
+        try {
+            long orientationStartedAt = SystemClock.uptimeMillis();
+            loaded.orientation = readOrientation(imageId);
+            long orientationElapsed = SystemClock.uptimeMillis() - orientationStartedAt;
+
+            long decoderStartedAt = SystemClock.uptimeMillis();
+            decoder = openFullResolutionDecoder(imageId);
+            if (decoder == null) {
                 byte[] thumbnail = AvindexStore.Images.Media.getScreennail(
-                        getContentResolver(), imagesUri, imageIds[selectedIndex]);
+                        getContentResolver(), imagesUri, imageId);
                 if (thumbnail == null || thumbnail.length == 0) {
                     throw new IllegalStateException("No JPEG or screen-nail preview available");
                 }
-                currentDecoder = BitmapRegionDecoder.newInstance(
+                decoder = BitmapRegionDecoder.newInstance(
                         new ByteArrayInputStream(thumbnail), false);
-                screenNailFallback = true;
+                loaded.screenNailFallback = true;
             }
-
-            if (currentDecoder == null) throw new IllegalStateException("Could not open photo decoder");
-            sourceWidth = currentDecoder.getWidth();
-            sourceHeight = currentDecoder.getHeight();
-            if (sourceWidth < 1 || sourceHeight < 1) {
+            if (decoder == null) throw new IllegalStateException("Could not open photo decoder");
+            loaded.width = decoder.getWidth();
+            loaded.height = decoder.getHeight();
+            if (loaded.width < 1 || loaded.height < 1) {
                 throw new IllegalStateException("Invalid image dimensions");
             }
+            long decoderElapsed = SystemClock.uptimeMillis() - decoderStartedAt;
 
-            detectImageAnchor();
-
-            final int renderedIndex = selectedIndex;
-            final BitmapRegionDecoder renderedDecoder = currentDecoder;
-            imageView.post(new Runnable() {
-                public void run() {
-                    if (renderedIndex != selectedIndex || renderedDecoder != currentDecoder) return;
-                    renderCurrentFrame();
-                }
-            });
-            updateInfo();
+            loaded.anchor = useCapturedAnchor
+                    ? new ImageAnchor(capturedX, capturedY, "tracked EyeFocus eye")
+                    : new ImageAnchor(0.5f, 0.5f, "image centre");
+            loaded.decoder = decoder;
+            if (useCapturedAnchor) {
+                AppLog.write(this, "Photo review anchor: captured EyeFocus eye "
+                        + capturedX + "," + capturedY);
+            }
+            AppLog.write(this, "Photo review load id=" + imageId
+                    + " dimensions=" + loaded.width + "x" + loaded.height
+                    + " orientationMs=" + orientationElapsed
+                    + " decoderMs=" + decoderElapsed
+                    + " totalMs=" + (SystemClock.uptimeMillis() - startedAt));
         } catch (Throwable error) {
-            recycleCurrentImage();
-            imageView.setImageDrawable(null);
-            infoView.setText(imageNames[selectedIndex] + "\nPreview unavailable: "
-                    + error.getClass().getSimpleName()
-                    + "\nLEFT/RIGHT or dial: previous/next    PLAY or DELETE: return");
-            AppLog.write(this, "Image review failed for id=" + imageIds[selectedIndex] + ": " + error);
+            if (decoder != null) {
+                try { decoder.recycle(); } catch (Throwable ignored) {}
+            }
+            loaded.error = error;
+            AppLog.write(this, "Photo review load failed id=" + imageId
+                    + " elapsedMs=" + (SystemClock.uptimeMillis() - startedAt)
+                    + " error=" + error);
+        }
+        return loaded;
+    }
+
+    private void detectImageAnchorInBackground(final long imageId, final int generation,
+                                               final BitmapRegionDecoder decoder,
+                                               final int width, final int height,
+                                               final int orientation) {
+        imageWorker.execute(new Runnable() {
+            public void run() {
+                if (destroyed || generation != imageGeneration
+                        || decoder != currentDecoder) return;
+                long startedAt = SystemClock.uptimeMillis();
+                final ImageAnchor anchor = detectImageAnchor(
+                        decoder, width, height, orientation);
+                final long elapsed = SystemClock.uptimeMillis() - startedAt;
+                handler.post(new Runnable() {
+                    public void run() {
+                        if (destroyed || generation != imageGeneration
+                                || decoder != currentDecoder) return;
+                        subjectAnchorX = anchor.x;
+                        subjectAnchorY = anchor.y;
+                        anchorDescription = anchor.description;
+                        subjectAnchorReady = true;
+                        AppLog.write(ImageReviewActivity.this,
+                                "Photo review anchor analysis id=" + imageId
+                                        + " totalMs=" + elapsed);
+                        if (pendingEyeZoom) {
+                            pendingEyeZoom = false;
+                            anchorX = subjectAnchorX;
+                            anchorY = subjectAnchorY;
+                            zoomIndex = ZOOM_LEVELS.length - 1;
+                            renderCurrentFrame();
+                        } else {
+                            updateInfo();
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private void recycleLoadedImage(LoadedImage loaded) {
+        if (loaded != null && loaded.decoder != null) {
+            try { loaded.decoder.recycle(); } catch (Throwable ignored) {}
+            loaded.decoder = null;
         }
     }
 
@@ -255,42 +448,35 @@ public final class ImageReviewActivity extends Activity {
         return 1;
     }
 
-    private void detectImageAnchor() {
-        if (capturedEyeAnchorAvailable && selectedIndex == 0) {
-            anchorX = capturedEyeX;
-            anchorY = capturedEyeY;
-            subjectAnchorX = anchorX;
-            subjectAnchorY = anchorY;
-            anchorDescription = "tracked EyeFocus eye";
-            AppLog.write(this, "Photo review anchor: captured EyeFocus eye "
-                    + anchorX + "," + anchorY);
-            return;
-        }
-
+    private ImageAnchor detectImageAnchor(BitmapRegionDecoder decoder, int width, int height,
+                                          int orientation) {
+        ImageAnchor centre = new ImageAnchor(0.5f, 0.5f, "image centre");
         Bitmap rawThumbnail = null;
         Bitmap detectorBitmap = null;
         try {
             int sample = 1;
-            while (sourceWidth / sample > MAX_FACE_PREVIEW_SIDE
-                    || sourceHeight / sample > MAX_FACE_PREVIEW_SIDE) {
+            while (width / sample > MAX_FACE_PREVIEW_SIDE
+                    || height / sample > MAX_FACE_PREVIEW_SIDE) {
                 sample *= 2;
             }
 
             BitmapFactory.Options options = new BitmapFactory.Options();
             options.inSampleSize = sample;
             options.inPreferredConfig = Bitmap.Config.RGB_565;
-            rawThumbnail = currentDecoder.decodeRegion(
-                    new Rect(0, 0, sourceWidth, sourceHeight), options);
+            long thumbnailStartedAt = SystemClock.uptimeMillis();
+            rawThumbnail = decoder.decodeRegion(
+                    new Rect(0, 0, width, height), options);
             if (rawThumbnail == null) {
                 AppLog.write(this, "Photo review face detection skipped: thumbnail decode returned null");
-                return;
+                return centre;
             }
 
             // FaceDetector expects an upright RGB_565 bitmap. Convert EXIF-oriented
             // points back to the decoder's raw coordinates after detection.
-            detectorBitmap = orient(rawThumbnail, imageOrientation);
+            detectorBitmap = orient(rawThumbnail, orientation);
             rawThumbnail = null;
-            if (detectorBitmap == null) return;
+            long thumbnailElapsed = SystemClock.uptimeMillis() - thumbnailStartedAt;
+            if (detectorBitmap == null) return centre;
 
             if (detectorBitmap.getConfig() != Bitmap.Config.RGB_565) {
                 Bitmap converted = detectorBitmap.copy(Bitmap.Config.RGB_565, false);
@@ -298,7 +484,7 @@ public final class ImageReviewActivity extends Activity {
                 detectorBitmap = converted;
             }
             if (detectorBitmap == null || detectorBitmap.getWidth() < 2
-                    || detectorBitmap.getHeight() < 2) return;
+                    || detectorBitmap.getHeight() < 2) return centre;
 
             if ((detectorBitmap.getWidth() & 1) != 0) {
                 Bitmap evenWidth = Bitmap.createBitmap(detectorBitmap, 0, 0,
@@ -310,7 +496,11 @@ public final class ImageReviewActivity extends Activity {
             FaceDetector detector = new FaceDetector(
                     detectorBitmap.getWidth(), detectorBitmap.getHeight(), MAX_FACES);
             FaceDetector.Face[] faces = new FaceDetector.Face[MAX_FACES];
+            long faceDetectorStartedAt = SystemClock.uptimeMillis();
             int faceCount = detector.findFaces(detectorBitmap, faces);
+            long faceDetectorElapsed = SystemClock.uptimeMillis() - faceDetectorStartedAt;
+            AppLog.write(this, "Photo review anchor processing thumbnailMs=" + thumbnailElapsed
+                    + " faceDetectorMs=" + faceDetectorElapsed + " faces=" + faceCount);
             FaceDetector.Face bestFace = null;
             float bestFaceScore = -1.0f;
 
@@ -326,9 +516,8 @@ public final class ImageReviewActivity extends Activity {
             }
 
             if (bestFace == null) {
-                anchorDescription = "image centre";
                 AppLog.write(this, "Photo review human face detection: no target; using centre");
-                return;
+                return centre;
             }
 
             PointF eyeMidpoint = new PointF();
@@ -336,6 +525,7 @@ public final class ImageReviewActivity extends Activity {
             float eyeDistance = bestFace.eyesDistance();
             float displayX = eyeMidpoint.x;
             float displayY = eyeMidpoint.y;
+            String detectedAnchorDescription;
 
             if (eyeDistance > 2.0f) {
                 float angle = bestFace.pose(FaceDetector.Face.EULER_Z);
@@ -369,51 +559,49 @@ public final class ImageReviewActivity extends Activity {
                         displayY = eyeAY;
                     }
                 }
-                anchorDescription = "detected eye";
+                detectedAnchorDescription = "detected eye";
             } else {
                 // FaceDetector still supplies a face landmark at the eye-line midpoint,
                 // even when it cannot estimate inter-eye distance.
-                anchorDescription = "detected face";
+                detectedAnchorDescription = "detected face";
             }
 
             float uprightX = clamp01(displayX / detectorBitmap.getWidth());
             float uprightY = clamp01(displayY / detectorBitmap.getHeight());
-            setAnchorFromUprightImage(uprightX, uprightY);
-            subjectAnchorX = anchorX;
-            subjectAnchorY = anchorY;
-            AppLog.write(this, "Photo review anchor: " + anchorDescription
-                    + " raw=" + anchorX + "," + anchorY
+            ImageAnchor anchor = anchorFromUprightImage(
+                    uprightX, uprightY, orientation, detectedAnchorDescription);
+            AppLog.write(this, "Photo review anchor: " + detectedAnchorDescription
+                    + " raw=" + anchor.x + "," + anchor.y
                     + " confidence=" + bestFace.confidence()
                     + " eyesDistance=" + eyeDistance);
+            return anchor;
         } catch (Throwable error) {
-            anchorX = 0.5f;
-            anchorY = 0.5f;
-            subjectAnchorX = 0.5f;
-            subjectAnchorY = 0.5f;
-            anchorDescription = "image centre";
             AppLog.write(this, "Photo review face detection failed; using centre: " + error);
+            return centre;
         } finally {
             if (rawThumbnail != null && !rawThumbnail.isRecycled()) rawThumbnail.recycle();
             if (detectorBitmap != null && !detectorBitmap.isRecycled()) detectorBitmap.recycle();
         }
     }
 
-    private void setAnchorFromUprightImage(float uprightX, float uprightY) {
-        if (imageOrientation == 3) {
+    private static ImageAnchor anchorFromUprightImage(float uprightX, float uprightY,
+                                                       int orientation, String description) {
+        float anchorX;
+        float anchorY;
+        if (orientation == 3) {
             anchorX = 1.0f - uprightX;
             anchorY = 1.0f - uprightY;
-        } else if (imageOrientation == 6) {
+        } else if (orientation == 6) {
             anchorX = uprightY;
             anchorY = 1.0f - uprightX;
-        } else if (imageOrientation == 8) {
+        } else if (orientation == 8) {
             anchorX = 1.0f - uprightY;
             anchorY = uprightX;
         } else {
             anchorX = uprightX;
             anchorY = uprightY;
         }
-        anchorX = clamp01(anchorX);
-        anchorY = clamp01(anchorY);
+        return new ImageAnchor(clamp01(anchorX), clamp01(anchorY), description);
     }
 
     private static float distanceSquared(float x1, float y1, float x2, float y2) {
@@ -424,35 +612,85 @@ public final class ImageReviewActivity extends Activity {
 
     private void renderCurrentFrame() {
         if (currentDecoder == null || imageView == null) return;
-        int viewWidth = imageView.getWidth();
-        int viewHeight = imageView.getHeight();
+        final int viewWidth = imageView.getWidth();
+        final int viewHeight = imageView.getHeight();
         if (viewWidth < 2 || viewHeight < 2) return;
 
-        int factor = ZOOM_LEVELS[zoomIndex];
-        Rect crop = makeCropRect(factor, viewWidth, viewHeight);
-        BitmapFactory.Options options = new BitmapFactory.Options();
-        options.inSampleSize = chooseSampleSize(crop.width(), crop.height(), viewWidth, viewHeight);
-        options.inPreferredConfig = Bitmap.Config.RGB_565;
+        final int generation = imageGeneration;
+        final int request = ++frameRequest;
+        final int factor = ZOOM_LEVELS[zoomIndex];
+        final BitmapRegionDecoder decoder = currentDecoder;
+        final int orientation = imageOrientation;
+        final int selected = selectedIndex;
+        final Rect crop = makeCropRect(factor, viewWidth, viewHeight);
+        imageWorker.execute(new Runnable() {
+            public void run() {
+                if (destroyed || generation != imageGeneration
+                        || request != frameRequest || decoder != currentDecoder) return;
+                long startedAt = SystemClock.uptimeMillis();
+                long decodeStartedAt = startedAt;
+                Bitmap decoded = null;
+                Bitmap rendered = null;
+                Throwable failure = null;
+                try {
+                    BitmapFactory.Options options = new BitmapFactory.Options();
+                    options.inSampleSize = chooseSampleSize(
+                            crop.width(), crop.height(), viewWidth, viewHeight);
+                    options.inPreferredConfig = Bitmap.Config.RGB_565;
+                    decoded = decoder.decodeRegion(crop, options);
+                    if (decoded == null) {
+                        throw new IllegalStateException("Image region could not be decoded");
+                    }
+                    long decodeElapsed = SystemClock.uptimeMillis() - decodeStartedAt;
+                    long orientationStartedAt = SystemClock.uptimeMillis();
+                    rendered = orient(decoded, orientation);
+                    decoded = null;
+                    AppLog.write(ImageReviewActivity.this, "Photo review frame factor=" + factor
+                            + "x crop=" + crop.width() + "x" + crop.height()
+                            + " decodeMs=" + decodeElapsed
+                            + " orientMs=" + (SystemClock.uptimeMillis() - orientationStartedAt)
+                            + " totalMs=" + (SystemClock.uptimeMillis() - startedAt));
+                } catch (Throwable error) {
+                    if (decoded != null && !decoded.isRecycled()) decoded.recycle();
+                    failure = error;
+                    AppLog.write(ImageReviewActivity.this, "Photo review frame failed factor="
+                            + factor + "x elapsedMs="
+                            + (SystemClock.uptimeMillis() - startedAt) + " error=" + error);
+                }
 
-        Bitmap decoded = null;
-        try {
-            decoded = currentDecoder.decodeRegion(crop, options);
-            if (decoded == null) throw new IllegalStateException("Image region could not be decoded");
-            currentBitmap = orient(decoded, imageOrientation);
-            decoded = null;
-            imageView.setImageBitmap(currentBitmap);
-            updateInfo();
-        } catch (Throwable error) {
-            if (decoded != null && !decoded.isRecycled()) decoded.recycle();
-            AppLog.write(this, "Photo zoom decode failed at " + factor + "x: " + error);
-            if (factor > 1) {
-                zoomIndex = 0;
-                renderCurrentFrame();
-            } else {
-                infoView.setText(imageNames[selectedIndex] + "\nImage decode failed: "
-                        + error.getClass().getSimpleName());
+                final Bitmap result = rendered;
+                final Throwable renderError = failure;
+                handler.post(new Runnable() {
+                    public void run() {
+                        if (destroyed || generation != imageGeneration
+                                || request != frameRequest || decoder != currentDecoder) {
+                            if (result != null && !result.isRecycled()) result.recycle();
+                            return;
+                        }
+                        if (renderError != null) {
+                            AppLog.write(ImageReviewActivity.this,
+                                    "Photo zoom decode failed at " + factor + "x: " + renderError);
+                            if (factor > 1) {
+                                zoomIndex = 0;
+                                renderCurrentFrame();
+                            } else {
+                                infoView.setText(imageNames[selected] + "\nImage decode failed: "
+                                        + renderError.getClass().getSimpleName());
+                            }
+                            return;
+                        }
+
+                        Bitmap previous = currentBitmap;
+                        currentBitmap = result;
+                        imageView.setImageBitmap(result);
+                        if (previous != null && previous != result && !previous.isRecycled()) {
+                            previous.recycle();
+                        }
+                        updateInfo();
+                    }
+                });
             }
-        }
+        });
     }
 
     private Rect makeCropRect(int factor, int viewWidth, int viewHeight) {
@@ -554,7 +792,16 @@ public final class ImageReviewActivity extends Activity {
     }
 
     private void zoomToEye() {
-        if (currentDecoder == null) return;
+        if (currentDecoder == null) {
+            pendingEyeZoom = true;
+            return;
+        }
+        if (!subjectAnchorReady) {
+            pendingEyeZoom = true;
+            infoView.setText(imageNames[selectedIndex] + "\nLocating the subject for 8x...");
+            return;
+        }
+        pendingEyeZoom = false;
         anchorX = subjectAnchorX;
         anchorY = subjectAnchorY;
         zoomIndex = ZOOM_LEVELS.length - 1;
@@ -562,13 +809,18 @@ public final class ImageReviewActivity extends Activity {
     }
 
     private void showFullImage() {
+        pendingEyeZoom = false;
         if (currentDecoder == null) return;
         zoomIndex = 0;
         renderCurrentFrame();
     }
 
     private void zoomOut() {
-        if (currentDecoder == null || zoomIndex <= 0) return;
+        if (currentDecoder == null || zoomIndex <= 0) {
+            pendingEyeZoom = false;
+            return;
+        }
+        pendingEyeZoom = false;
         zoomIndex--;
         renderCurrentFrame();
     }
@@ -600,7 +852,17 @@ public final class ImageReviewActivity extends Activity {
             currentBitmap = null;
         }
         if (currentDecoder != null) {
-            try { currentDecoder.recycle(); } catch (Throwable ignored) {}
+            final BitmapRegionDecoder decoder = currentDecoder;
+            try {
+                imageWorker.execute(new Runnable() {
+                    public void run() {
+                        try { decoder.recycle(); } catch (Throwable ignored) {}
+                    }
+                });
+            } catch (RuntimeException error) {
+                try { decoder.recycle(); } catch (Throwable ignored) {}
+                AppLog.write(this, "Photo review decoder cleanup failed: " + error);
+            }
             currentDecoder = null;
         }
         sourceWidth = 0;
@@ -791,11 +1053,12 @@ public final class ImageReviewActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        destroyed = true;
+        imageGeneration++;
+        frameRequest++;
+        handler.removeCallbacks(playbackKeyMonitor);
         recycleCurrentImage();
-        if (imagesCursor != null) {
-            try { imagesCursor.close(); } catch (Throwable ignored) {}
-            imagesCursor = null;
-        }
+        imageWorker.shutdown();
         super.onDestroy();
     }
 }
