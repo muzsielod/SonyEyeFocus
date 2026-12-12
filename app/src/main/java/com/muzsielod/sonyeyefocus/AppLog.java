@@ -104,20 +104,23 @@ final class AppLog {
         FileOutputStream output = null;
         FileInputStream input = null;
         try {
-            if (!Environment.MEDIA_MOUNTED.equals(Environment.getExternalStorageState())) {
-                return "shared external storage is not mounted; log retained at " + source.getAbsolutePath();
-            }
-
-            // Match Darkroom_testing: write to a normal folder at the shared storage root.
-            // getExternalFilesDir() is unavailable on the older Android runtime used by the ILCE-7.
+            // Match the working Darkroom implementation exactly: do not gate access on
+            // getExternalStorageState(). Some legacy Sony runtimes report a non-mounted
+            // state even though the shared storage path is writable.
             File externalRoot = Environment.getExternalStorageDirectory();
             if (externalRoot == null) {
-                return "shared external storage is unavailable; log retained at " + source.getAbsolutePath();
+                return "external storage root is null; state="
+                        + Environment.getExternalStorageState()
+                        + "; private log=" + source.getAbsolutePath();
             }
             File exportDirectory = new File(externalRoot, DIRECTORY);
-            if (!exportDirectory.exists() && !exportDirectory.mkdirs() && !exportDirectory.exists()) {
+            if (!exportDirectory.isDirectory() && !exportDirectory.mkdirs()
+                    && !exportDirectory.isDirectory()) {
                 return "cannot create export folder " + exportDirectory.getAbsolutePath()
-                        + "; log retained at " + source.getAbsolutePath();
+                        + "; exists=" + exportDirectory.exists()
+                        + "; writable-root=" + externalRoot.canWrite()
+                        + "; state=" + Environment.getExternalStorageState()
+                        + "; private log=" + source.getAbsolutePath();
             }
 
             File copy = new File(exportDirectory,
