@@ -122,6 +122,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private boolean magnified;
     private boolean manualOverride;
     private boolean capturing;
+    private Runnable previewSequenceRestart;
     private boolean runtimeAutoEnabled;
     private boolean cameraMenuOpen;
     private Point lastCaptureEye;
@@ -1119,6 +1120,10 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private void capture() {
         if (cameraEx == null || normalCamera == null || capturing || !previewStarted) return;
         capturing = true;
+        if (previewSequenceRestart != null) {
+            handler.removeCallbacks(previewSequenceRestart);
+            previewSequenceRestart = null;
+        }
         long captureNow = SystemClock.uptimeMillis();
         lastCaptureEye = currentEye != null && lastEyeSeenAt > 0L
                 && captureNow - lastEyeSeenAt <= 1500L
@@ -1139,46 +1144,98 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             AppLog.write(this, "stopFaceDetection before capture: " + error);
         }
 
-        try {
-            normalCamera.setPreviewCallback(null);
-            AppLog.write(this, "Physical shutter pressed: calling Camera.takePicture");
-            normalCamera.takePicture(null, null, null);
-            previewStarted = false;
-            handler.postDelayed(new Runnable() {
-                public void run() {
-                    if (!resumed || normalCamera == null) return;
+        final Camera captureCamera = normalCamera;
+        final boolean[] restartStarted = new boolean[] { false };
+        final Runnable restartPreview = new Runnable() {
+            public void run() {
+                if (restartStarted[0]) return;
+                restartStarted[0] = true;
+                if (!resumed || normalCamera != captureCamera || captureCamera == null) {
+                    capturing = false;
+                    return;
+                }
+                try {
+                    captureCamera.setPreviewCallback(previewLumaSupported ? sharpnessPreviewCallback : null);
+                    captureCamera.startPreview();
+                    previewStarted = true;
                     try {
-                        normalCamera.setPreviewCallback(previewLumaSupported ? sharpnessPreviewCallback : null);
-                        normalCamera.startPreview();
-                        previewStarted = true;
                         cameraEx.startFaceDetection(5);
                         faceDetectionStarted = true;
-                        handler.removeCallbacks(previewSequenceFallback);
-                        if (previewLumaSupported && detectionMode == EyeFocusSettings.DETECT_HUMAN)
-                            handler.postDelayed(previewSequenceFallback, 1600L);
-                        else startSonyPreviewReader();
-                        AppLog.write(LiveViewActivity.this, "Preview and face detection restarted after capture");
-                        updateStatus("Capture requested - live view resumed");
-                    } catch (Throwable error) {
-                        AppLog.writeException(LiveViewActivity.this, "Preview restart after capture failed", error);
-                        updateStatus("Preview restart failed - exit and reopen");
-                    } finally {
-                        capturing = false;
+                    } catch (Throwable faceError) {
+                        faceDetectionStarted = false;
+                        AppLog.write(LiveViewActivity.this,
+                                "Face detection restart after capture failed: " + faceError);
                     }
+                    handler.removeCallbacks(previewSequenceFallback);
+                    if (previewLumaSupported && detectionMode == EyeFocusSettings.DETECT_HUMAN) {
+                        handler.postDelayed(previewSequenceFallback, 1600L);
+                    } else {
+                        // Give the still-capture pipeline time to settle before reopening
+                        // Sony's secondary CameraSequence preview reader.
+                        if (previewSequenceRestart != null)
+                            handler.removeCallbacks(previewSequenceRestart);
+                        previewSequenceRestart = new Runnable() {
+                            public void run() {
+                                previewSequenceRestart = null;
+                                if (resumed && previewStarted && !capturing && cameraEx != null)
+                                    startSonyPreviewReader();
+                            }
+                        };
+                        handler.postDelayed(previewSequenceRestart, 1500L);
+                    }
+                    AppLog.write(LiveViewActivity.this,
+                            "Preview and face detection restarted after JPEG callback");
+                    updateStatus("Capture complete - live view resumed");
+                } catch (Throwable error) {
+                    AppLog.writeException(LiveViewActivity.this,
+                            "Preview restart after capture failed", error);
+                    updateStatus("Preview restart failed - exit and reopen");
+                } finally {
+                    capturing = false;
                 }
-            }, 1200L);
+            }
+        };
+        final Runnable captureTimeout = new Runnable() {
+            public void run() {
+                if (!capturing || restartStarted[0]) return;
+                AppLog.write(LiveViewActivity.this,
+                        "JPEG callback timeout after 8000ms; attempting preview recovery");
+                restartPreview.run();
+            }
+        };
+
+        try {
+            captureCamera.setPreviewCallback(null);
+            AppLog.write(this, "Physical shutter pressed: calling Camera.takePicture with JPEG completion callback");
+            captureCamera.takePicture(null, null, new Camera.PictureCallback() {
+                public void onPictureTaken(byte[] data, Camera camera) {
+                    AppLog.write(LiveViewActivity.this, "JPEG callback received; bytes="
+                            + (data == null ? 0 : data.length));
+                    handler.removeCallbacks(captureTimeout);
+                    // Do not restart preview on a timer measured from the request:
+                    // wait until the camera has actually completed JPEG capture.
+                    handler.postDelayed(restartPreview, 500L);
+                }
+            });
+            previewStarted = false;
+            handler.postDelayed(captureTimeout, 8000L);
         } catch (Throwable error) {
+            handler.removeCallbacks(captureTimeout);
+            restartStarted[0] = true;
             capturing = false;
             AppLog.writeException(this, "Capture request failed", error);
             updateStatus("Capture failed: " + error.getClass().getSimpleName());
             try {
-                normalCamera.setPreviewCallback(previewLumaSupported ? sharpnessPreviewCallback : null);
-                normalCamera.startPreview();
+                captureCamera.setPreviewCallback(previewLumaSupported ? sharpnessPreviewCallback : null);
+                captureCamera.startPreview();
                 previewStarted = true;
                 if (previewLumaSupported && detectionMode == EyeFocusSettings.DETECT_HUMAN)
                     handler.postDelayed(previewSequenceFallback, 1600L);
                 else startSonyPreviewReader();
-            } catch (Throwable ignored) {}
+            } catch (Throwable restartError) {
+                AppLog.writeException(this, "Preview recovery after capture request failure failed",
+                        restartError);
+            }
         }
     }
 
