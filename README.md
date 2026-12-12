@@ -2,7 +2,7 @@
 
 Native PlayMemories Camera App prototype for the original Sony α7 (ILCE-7), using Sony's built-in human face-detection metadata.
 
-The application is a **manual-focus aid with a full-frame default preview**. It reads Sony's native face/eye metadata, displays left/right eye markers over the live preview, and reports local sharpness measurements. An optional half-press mode temporarily magnifies the selected eye only while the shutter is held halfway.
+The application is a **manual-focus aid with two eye-magnification modes**. By default, it automatically magnifies and tracks the selected detected eye. An optional half-press-only mode keeps the preview full-frame until the shutter is held halfway, then magnifies and tracks the selected eye. It also displays left/right eye markers and local sharpness measurements.
 
 ## Target
 - Camera: Sony α7 ILCE-7 (original generation)
@@ -14,7 +14,7 @@ The application is a **manual-focus aid with a full-frame default preview**. It 
 The current release includes:
 - Native camera live view using Sony `CameraEx`.
 - Sony human face-detection metadata and `FaceInfo.leftEye/rightEye` markers (no software pet detection).
-- Full-frame preview at rest, with optional momentary native eye magnification while the shutter is half-pressed; releasing S1 returns to the full-frame view.
+- Automatic native eye magnification and tracking by default; optional half-press-only mode magnifies the eye only while S1 is held and returns to full-frame on release.
 - Configurable native magnification level (2x, 4x, 5.9x, or the camera's maximum supported level).
 - Configurable Sony ISO Auto minimum-shutter-speed threshold (AUTO, 1/30, 1/60, 1/125, 1/250, 1/500, or 1/1000), applied only when the camera exposes that native setting.
 - In-app viewing of the latest photo using the camera's preview image, opened with the physical PLAY button.
@@ -51,6 +51,6 @@ Original project-authored source code and materials are licensed under **GNU GPL
 
 ## Magnification modes and capture safety
 
-- The **HALF-PRESS-ONLY MODE** setting is off by default. When off, detected eyes are automatically magnified and tracked as in the earlier EyeFocus behaviour. When on, the preview stays full-frame until the shutter is half-pressed; magnification then follows the selected eye and returns to full-frame on release.
+- The **MAGNIFICATION MODE** setting defaults to **AUTO**. In AUTO, a detected eye is magnified and tracked automatically, as in the earlier EyeFocus behaviour. Select **HALF-PRESS ONLY** to keep the preview full-frame until the shutter is half-pressed; magnification then follows the selected eye and returns to full-frame on release.
 - The full shutter request first stops native preview magnification and waits for Sony's magnification-disabled callback before starting `CameraEx.burstableTakePicture`. A 900 ms fallback handles firmware builds that do not send the callback. This is separate from autofocus; EyeFocus remains a manual focus aid.
 - The Auto ISO minimum-shutter option remains available, but its camera-side effect has not yet been validated in this capture-recovery build.
