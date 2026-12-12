@@ -590,10 +590,6 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private Pair<Integer, Integer> chooseSupportedShutterValue(List supportedValues,
                                                                  int requestedDenominator) {
         double targetSeconds = 1.0 / requestedDenominator;
-        Pair<Integer, Integer> best = null;
-        double bestDifference = Double.MAX_VALUE;
-        Pair<Integer, Integer> fastest = null;
-        double fastestSeconds = Double.MAX_VALUE;
         for (int i = 0; i < supportedValues.size(); i++) {
             Object value = supportedValues.get(i);
             if (!(value instanceof Pair)) continue;
@@ -602,23 +598,13 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             int numerator = ((Integer) pair.first).intValue();
             int denominator = ((Integer) pair.second).intValue();
             if (numerator <= 0 || denominator <= 0) continue;
-            Pair<Integer, Integer> candidate = new Pair<Integer, Integer>(
-                    Integer.valueOf(numerator), Integer.valueOf(denominator));
             double seconds = numerator / (double) denominator;
-            if (seconds < fastestSeconds) {
-                fastestSeconds = seconds;
-                fastest = candidate;
-            }
-            // Never choose a shutter slower than the requested threshold.
-            if (seconds <= targetSeconds) {
-                double difference = targetSeconds - seconds;
-                if (difference < bestDifference) {
-                    bestDifference = difference;
-                    best = candidate;
-                }
+            if (Math.abs(seconds - targetSeconds) < 0.0000001) {
+                return new Pair<Integer, Integer>(Integer.valueOf(numerator),
+                        Integer.valueOf(denominator));
             }
         }
-        return best != null ? best : fastest;
+        return null;
     }
 
     private void restoreMinimumShutterSpeed() {
@@ -1326,6 +1312,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     private void stopPreviewOnly() {
         handler.removeCallbacks(previewSequenceFallback);
+        stopHalfPressMagnification("Preview surface destroyed");
         stopSonyPreviewReader();
         if (normalCamera != null && previewStarted) {
             try { normalCamera.setPreviewCallback(null); } catch (Throwable ignored) {}
@@ -1876,6 +1863,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             if (event.getRepeatCount() == 0) {
                 cameraMenuOpen = !cameraMenuOpen;
                 if (cameraMenuOpen) {
+                    stopHalfPressMagnification("Camera menu opened");
                     if (eyeOverlay != null) eyeOverlay.setVisibility(View.INVISIBLE);
                     if (statusView != null) statusView.setVisibility(View.INVISIBLE);
                     AppLog.write(this, "Camera MENU opened; directional and camera keys pass through");
