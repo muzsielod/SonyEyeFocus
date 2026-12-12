@@ -1120,7 +1120,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                         AppLog.write(LiveViewActivity.this, "Preview and face detection restarted after capture");
                         updateStatus("Capture requested - live view resumed");
                     } catch (Throwable error) {
-                        AppLog.write(LiveViewActivity.this, "Preview restart after capture failed: " + error);
+                        AppLog.writeException(LiveViewActivity.this, "Preview restart after capture failed", error);
                         updateStatus("Preview restart failed - exit and reopen");
                     } finally {
                         capturing = false;
@@ -1129,7 +1129,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             }, 1200L);
         } catch (Throwable error) {
             capturing = false;
-            AppLog.write(this, "Capture request failed: " + error);
+            AppLog.writeException(this, "Capture request failed", error);
             updateStatus("Capture failed: " + error.getClass().getSimpleName());
             try {
                 normalCamera.setPreviewCallback(previewLumaSupported ? sharpnessPreviewCallback : null);

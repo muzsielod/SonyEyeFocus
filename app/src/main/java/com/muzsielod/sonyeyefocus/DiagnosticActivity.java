@@ -1,6 +1,8 @@
 package com.muzsielod.sonyeyefocus;
 
 import android.app.Activity;
+import android.content.Intent;
+import android.net.Uri;
 import android.graphics.Color;
 import android.hardware.Camera;
 import android.os.Bundle;
@@ -15,6 +17,11 @@ import android.view.WindowManager;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.view.View;
+import android.widget.Toast;
+
+import java.io.OutputStream;
+import java.io.IOException;
 
 import com.sony.scalar.hardware.CameraEx;
 import com.sony.scalar.meta.FaceInfo;
@@ -23,6 +30,7 @@ import com.sony.scalar.sysutil.ScalarInput;
 import java.util.List;
 
 public final class DiagnosticActivity extends Activity implements SurfaceHolder.Callback {
+    private static final int REQUEST_EXPORT_LOG = 4107;
     private final Handler handler = new Handler();
 
     private SurfaceView previewView;
@@ -133,6 +141,20 @@ public final class DiagnosticActivity extends Activity implements SurfaceHolder.
         surfaceHolder.addCallback(this);
         root.addView(previewView, new LinearLayout.LayoutParams(-1, 190));
 
+        TextView export = new TextView(this);
+        export.setTextColor(Color.WHITE);
+        export.setTextSize(15);
+        export.setGravity(Gravity.CENTER);
+        export.setPadding(12, 8, 12, 8);
+        export.setBackgroundColor(Color.rgb(35, 75, 110));
+        export.setText("EXPORT DIAGNOSTICS AS .TXT");
+        export.setFocusable(true);
+        export.setClickable(true);
+        export.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View view) { exportDiagnostics(); }
+        });
+        root.addView(export, new LinearLayout.LayoutParams(-1, 42));
+
         ScrollView scroll = new ScrollView(this);
         logView = new TextView(this);
         logView.setTextColor(Color.rgb(205, 220, 205));
@@ -145,10 +167,11 @@ public final class DiagnosticActivity extends Activity implements SurfaceHolder.
         footer.setTextColor(Color.LTGRAY);
         footer.setTextSize(12);
         footer.setPadding(12, 5, 12, 5);
-        footer.setText("ENTER: test native magnification   DELETE: return to menu\nLog file: " + AppLog.filePath());
+        footer.setText("ENTER: test magnification   DELETE: return\nAuto-saved log: " + AppLog.filePath());
         root.addView(footer, new LinearLayout.LayoutParams(-1, 38));
 
         setContentView(root);
+        logView.setText(AppLog.readAll());
         log("Diagnostic screen opened by long-pressing Delete in the main menu.");
         log("Android release=" + android.os.Build.VERSION.RELEASE
                 + " SDK=" + android.os.Build.VERSION.SDK_INT
@@ -318,6 +341,46 @@ public final class DiagnosticActivity extends Activity implements SurfaceHolder.
         normalCamera = null;
         previewStarted = false;
         magnificationTestActive = false;
+    }
+
+
+    private void exportDiagnostics() {
+        if (android.os.Build.VERSION.SDK_INT >= 19) {
+            try {
+                Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("text/plain");
+                intent.putExtra(Intent.EXTRA_TITLE, "SonyEyeFocus-diagnostics.txt");
+                startActivityForResult(intent, REQUEST_EXPORT_LOG);
+                return;
+            } catch (Throwable error) {
+                log("Document picker unavailable: " + error);
+            }
+        }
+        Toast.makeText(this, "Log is already saved at: " + AppLog.filePath(), Toast.LENGTH_LONG).show();
+        log("Export picker unavailable on this Android version; use auto-saved log: " + AppLog.filePath());
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQUEST_EXPORT_LOG || resultCode != RESULT_OK || data == null) return;
+        Uri uri = data.getData();
+        if (uri == null) { log("Export cancelled: no destination selected."); return; }
+        OutputStream output = null;
+        try {
+            output = getContentResolver().openOutputStream(uri);
+            if (output == null) throw new IOException("Could not open selected destination");
+            output.write(AppLog.readAll().getBytes("UTF-8"));
+            output.flush();
+            log("Diagnostics exported successfully to " + uri);
+            Toast.makeText(this, "Diagnostics exported.", Toast.LENGTH_SHORT).show();
+        } catch (Throwable error) {
+            log("Diagnostics export failed: " + error);
+            Toast.makeText(this, "Export failed: " + error.getClass().getSimpleName(), Toast.LENGTH_LONG).show();
+        } finally {
+            if (output != null) try { output.close(); } catch (Exception ignored) {}
+        }
     }
 
     private void log(String message) {

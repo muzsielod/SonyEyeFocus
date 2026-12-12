@@ -10,6 +10,8 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 
 final class AppLog {
     private static final String TAG = "SonyEyeFocus";
@@ -38,6 +40,12 @@ final class AppLog {
                 try { writer.close(); } catch (Exception ignored) {}
             }
         }
+    }
+
+    static void writeException(Context context, String message, Throwable error) {
+        StringWriter trace = new StringWriter();
+        if (error != null) error.printStackTrace(new PrintWriter(trace));
+        write(context, message + (error == null ? "" : "\n" + trace.toString()));
     }
 
     static synchronized String readAll() {
