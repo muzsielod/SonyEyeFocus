@@ -1167,7 +1167,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             public void run() {
                 if (!capturing || restartStarted[0]) return;
                 AppLog.write(LiveViewActivity.this,
-                        "JPEG callback timeout after 8000ms; attempting preview recovery");
+                        "JPEG callback timeout after 8000ms; stopping shutter sequence and attempting preview recovery");
+                shutterHeld = false;
+                queuedShutterPresses = 0;
                 restartPreview.run();
             }
         };
@@ -1611,7 +1613,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     || isKey(event, ScalarInput.ISV_KEY_DELETE, -1)
                     || isKey(event, ScalarInput.ISV_KEY_SK2, -1)
                     || isKey(event, ScalarInput.ISV_KEY_S1_1, -1)
-                    || isKey(event, ScalarInput.ISV_KEY_S2, -1)
+                    || isKey(event, ScalarInput.ISV_KEY_S2, KeyEvent.KEYCODE_CAMERA)
                     || isKey(event, ScalarInput.ISV_KEY_FN, -1)
                     || isKey(event, ScalarInput.ISV_KEY_ENTER, KeyEvent.KEYCODE_ENTER)
                     || isKey(event, ScalarInput.ISV_KEY_LEFT, KeyEvent.KEYCODE_DPAD_LEFT)
