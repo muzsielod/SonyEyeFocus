@@ -54,3 +54,8 @@ Original project-authored source code and materials are licensed under **GNU GPL
 - The **MAGNIFICATION MODE** setting defaults to **AUTO**. In AUTO, a detected eye is magnified and tracked automatically, as in the earlier EyeFocus behaviour. Select **HALF-PRESS ONLY** to keep the preview full-frame until the shutter is half-pressed; magnification then follows the selected eye and returns to full-frame on release.
 - The full shutter request first stops native preview magnification and waits for Sony's magnification-disabled callback before starting `CameraEx.burstableTakePicture`. A 900 ms fallback handles firmware builds that do not send the callback. This is separate from autofocus; EyeFocus remains a manual focus aid.
 - The Auto ISO minimum-shutter option remains available, but its camera-side effect has not yet been validated in this capture-recovery build.
+
+
+## Auto ISO minimum shutter
+
+The numeric minimum-shutter value is applied with Sony's isolated `createEmptyParameters()` update path, after other camera initialization writes. It is an Auto ISO exposure threshold, not a hard shutter lock: it must be used with ISO set to AUTO and in a compatible exposure mode (Sony documents P and A modes for this function on supported Alpha models). When the Auto ISO maximum is reached and exposure is still insufficient, the camera may select a slower shutter speed. EyeFocus logs the selected threshold, applied/read-back mode and value, ISO, and shutter speed at capture time for diagnosis.
