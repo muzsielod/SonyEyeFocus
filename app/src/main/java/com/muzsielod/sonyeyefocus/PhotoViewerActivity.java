@@ -17,6 +17,7 @@ import android.widget.TextView;
 
 import com.github.ma1co.openmemories.framework.ImageInfo;
 import com.github.ma1co.openmemories.framework.MediaManager;
+import com.sony.scalar.sysutil.KeyStatus;
 import com.sony.scalar.sysutil.ScalarInput;
 
 import java.io.InputStream;
@@ -28,6 +29,22 @@ public final class PhotoViewerActivity extends Activity {
     private ImageView imageView;
     private TextView statusView;
     private Bitmap previewBitmap;
+    private boolean resumed;
+    private boolean polledPlaybackKeyPressed;
+
+    private final Runnable playbackKeyMonitor = new Runnable() {
+        public void run() {
+            if (!resumed || isFinishing()) return;
+            boolean pressed = isPlaybackKeyPressed();
+            if (pressed && !polledPlaybackKeyPressed) {
+                AppLog.write(PhotoViewerActivity.this,
+                        "PLAY detected in photo viewer; returning to capture");
+                returnToCapture();
+            }
+            polledPlaybackKeyPressed = pressed;
+            handler.postDelayed(this, 80L);
+        }
+    };
 
     @Override
     public void onCreate(Bundle state) {
@@ -126,6 +143,40 @@ public final class PhotoViewerActivity extends Activity {
         }, "EyeFocusPhotoPreview").start();
     }
 
+    private boolean isScalarKeyPressed(int scalarKey) {
+        try {
+            KeyStatus status = ScalarInput.getKeyStatus(scalarKey);
+            return status != null && status.valid == ScalarInput.VALID
+                    && status.status == ScalarInput.STATUS_ON;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private boolean isPlaybackKeyPressed() {
+        return isScalarKeyPressed(ScalarInput.ISV_KEY_PLAY)
+                || isScalarKeyPressed(ScalarInput.ISV_KEY_IR_PLAY)
+                || isScalarKeyPressed(ScalarInput.ISV_KEY_PREVIEW);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        resumed = true;
+        // The PLAY press that opened this Activity may still be held. Seed the
+        // edge detector from the current state so it only closes on a new press.
+        polledPlaybackKeyPressed = isPlaybackKeyPressed();
+        handler.removeCallbacks(playbackKeyMonitor);
+        handler.postDelayed(playbackKeyMonitor, 80L);
+    }
+
+    @Override
+    protected void onPause() {
+        resumed = false;
+        handler.removeCallbacks(playbackKeyMonitor);
+        super.onPause();
+    }
+
     private static Bitmap orientPreview(Bitmap bitmap, int orientation) {
         int degrees = orientation == 6 ? 90 : orientation == 3 ? 180
                 : orientation == 8 ? 270 : 0;
@@ -177,6 +228,8 @@ public final class PhotoViewerActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        resumed = false;
+        handler.removeCallbacks(playbackKeyMonitor);
         if (previewBitmap != null && !previewBitmap.isRecycled()) {
             previewBitmap.recycle();
             previewBitmap = null;
