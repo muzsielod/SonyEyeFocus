@@ -24,11 +24,13 @@ final class AppLog {
 
     static synchronized void installCrashHandler(final Context context) {
         if (crashHandlerInstalled) return;
+        final Context appContext = context.getApplicationContext() == null
+                ? context : context.getApplicationContext();
         final Thread.UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
             public void uncaughtException(Thread thread, Throwable error) {
                 try {
-                    writeException(context, "UNCAUGHT EXCEPTION on thread "
+                    writeException(appContext, "UNCAUGHT EXCEPTION on thread "
                             + (thread == null ? "unknown" : thread.getName()), error);
                 } catch (Throwable loggingError) {
                     Log.e(TAG, "Failed to persist uncaught exception", loggingError);
@@ -38,24 +40,30 @@ final class AppLog {
             }
         });
         crashHandlerInstalled = true;
-        write(context, "Crash logging enabled; uncaught exceptions will be included in diagnostics.txt");
+        write(appContext, "Crash logging enabled; app-private diagnostics file="
+                + filePath(appContext));
     }
 
     static synchronized void write(Context context, String message) {
         String line = System.currentTimeMillis() + " " + message;
         Log.i(TAG, message);
-        File file = getFile();
-        if (file == null) return;
+        File file = getFile(context);
+        if (file == null) {
+            Log.e(TAG, "Cannot resolve app-private diagnostics file");
+            return;
+        }
         OutputStreamWriter writer = null;
         try {
             File parent = file.getParentFile();
-            if (parent != null && !parent.exists()) parent.mkdirs();
+            if (parent != null && !parent.exists() && !parent.mkdirs() && !parent.exists()) {
+                throw new IllegalStateException("Cannot create private files directory: " + parent);
+            }
             writer = new OutputStreamWriter(new FileOutputStream(file, true), "UTF-8");
             writer.write(line);
             writer.write("\n");
             writer.flush();
         } catch (Exception error) {
-            Log.w(TAG, "Cannot write diagnostic log", error);
+            Log.e(TAG, "Cannot write diagnostic log at " + file.getAbsolutePath(), error);
         } finally {
             if (writer != null) {
                 try { writer.close(); } catch (Exception ignored) {}
@@ -69,8 +77,8 @@ final class AppLog {
         write(context, message + (error == null ? "" : "\n" + trace.toString()));
     }
 
-    static synchronized String readAll() {
-        File file = getFile();
+    static synchronized String readAll(Context context) {
+        File file = getFile(context);
         if (file == null || !file.exists()) return "No diagnostic log has been created yet.";
         StringBuilder text = new StringBuilder();
         BufferedReader reader = null;
@@ -90,36 +98,57 @@ final class AppLog {
         return text.toString();
     }
 
-    static synchronized String exportCopy() {
-        File source = getFile();
-        if (source == null) return "external storage unavailable";
-        File copy = new File(source.getParentFile(), "diagnostics-export-" + System.currentTimeMillis() + ".txt");
+    static synchronized String exportCopy(Context context) {
+        File source = getFile(context);
+        if (source == null || !source.exists()) return "diagnostic log is not available";
         FileOutputStream output = null;
         try {
-            File parent = copy.getParentFile();
-            if (parent != null && !parent.exists() && !parent.mkdirs()) return "could not create log directory";
+            if (!Environment.MEDIA_MOUNTED.equals(Environment.getExternalStorageState())) {
+                return "external storage is not mounted; log retained at " + source.getAbsolutePath();
+            }
+            File externalDirectory = context.getExternalFilesDir(DIRECTORY);
+            if (externalDirectory == null) {
+                return "external app storage is unavailable; log retained at " + source.getAbsolutePath();
+            }
+            if (!externalDirectory.exists() && !externalDirectory.mkdirs() && !externalDirectory.exists()) {
+                return "cannot create export folder " + externalDirectory.getAbsolutePath()
+                        + "; log retained at " + source.getAbsolutePath();
+            }
+            File copy = new File(externalDirectory,
+                    "diagnostics-export-" + System.currentTimeMillis() + ".txt");
             output = new FileOutputStream(copy);
-            output.write(readAll().getBytes("UTF-8"));
+            FileInputStream input = new FileInputStream(source);
+            try {
+                byte[] buffer = new byte[4096];
+                int read;
+                while ((read = input.read(buffer)) != -1) output.write(buffer, 0, read);
+            } finally {
+                input.close();
+            }
             output.flush();
             return copy.getAbsolutePath();
         } catch (Exception error) {
-            Log.w(TAG, "Cannot export diagnostic log", error);
-            return "export failed: " + error.toString();
+            Log.e(TAG, "Cannot export diagnostic log", error);
+            return "export failed: " + error.toString()
+                    + "; log retained at " + source.getAbsolutePath();
         } finally {
             if (output != null) try { output.close(); } catch (Exception ignored) {}
         }
     }
 
-    static String filePath() {
-        File file = getFile();
-        return file == null ? "external storage unavailable" : file.getAbsolutePath();
+    static String filePath(Context context) {
+        File file = getFile(context);
+        return file == null ? "app-private storage unavailable" : file.getAbsolutePath();
     }
 
-    private static File getFile() {
+    private static File getFile(Context context) {
         try {
-            if (!Environment.MEDIA_MOUNTED.equals(Environment.getExternalStorageState())) return null;
-            return new File(new File(Environment.getExternalStorageDirectory(), DIRECTORY), FILE_NAME);
-        } catch (Exception ignored) {
+            if (context == null) return null;
+            File directory = context.getFilesDir();
+            if (directory == null) return null;
+            if (!directory.exists() && !directory.mkdirs() && !directory.exists()) return null;
+            return new File(directory, FILE_NAME);
+        } catch (Throwable ignored) {
             return null;
         }
     }

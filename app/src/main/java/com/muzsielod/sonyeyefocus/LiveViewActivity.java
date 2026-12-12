@@ -134,6 +134,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private int detectionMode;
     private long lastHumanFaceAt;
     private long lastPetDetectionAt;
+    private Point petCandidatePoint;
+    private int petCandidateFrames;
+    private long petCandidateStartedAt;
     private int magnifierX;
     private int magnifierY;
     private int magnifierLimit;
@@ -685,14 +688,19 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     private void processSonyPreviewBitmap(Bitmap bitmap, boolean firstFrame) {
         long now = SystemClock.uptimeMillis();
-        if (detectionMode == EyeFocusSettings.DETECT_PET
-                || (detectionMode == EyeFocusSettings.DETECT_AUTO && now - lastHumanFaceAt > 900L)) {
-            if (now - lastPetDetectionAt > 280L) {
-                lastPetDetectionAt = now;
-                android.graphics.PointF pet = PetEyeDetector.findEyePair(bitmap);
-                if (pet != null) {
-                    Point target = new Point(Math.round(pet.x), Math.round(pet.y));
-                    currentEye = target; sharpnessEye = copyPoint(target); lastEyeSeenAt = now;
+        boolean tryPetDetection = detectionMode == EyeFocusSettings.DETECT_PET
+                || (detectionMode == EyeFocusSettings.DETECT_AUTO && now - lastHumanFaceAt > 900L);
+        if (tryPetDetection && now - lastPetDetectionAt > 280L) {
+            lastPetDetectionAt = now;
+            android.graphics.PointF pet = PetEyeDetector.findEyePair(bitmap);
+            if (pet == null) {
+                resetPetCandidate();
+            } else {
+                Point target = new Point(Math.round(pet.x), Math.round(pet.y));
+                if (confirmPetCandidate(target, now)) {
+                    currentEye = target;
+                    sharpnessEye = copyPoint(target);
+                    lastEyeSeenAt = now;
                     leftEyePoint = new Point(target.x - 35, target.y);
                     rightEyePoint = new Point(target.x + 35, target.y);
                     leftEyeForSharpness = copyPoint(leftEyePoint);
@@ -701,10 +709,13 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     if (runtimeAutoEnabled && !manualOverride) trackEye(target);
                     if (now - lastEyeLogAt > 2500L) {
                         lastEyeLogAt = now;
-                        AppLog.write(this, "Pet-eye heuristic target=" + target);
+                        AppLog.write(this, "Stable pet-eye target confirmed after "
+                                + petCandidateFrames + " frames: " + target);
                     }
                 }
             }
+        } else if (!tryPetDetection) {
+            resetPetCandidate();
         }
         Point left = copyPoint(leftEyeForSharpness);
         Point right = copyPoint(rightEyeForSharpness);
@@ -785,6 +796,34 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         return text.length() == 1 ? "0" + text : text;
     }
 
+    private void resetPetCandidate() {
+        petCandidatePoint = null;
+        petCandidateFrames = 0;
+        petCandidateStartedAt = 0L;
+    }
+
+    private boolean confirmPetCandidate(Point target, long now) {
+        if (petCandidatePoint == null || now - petCandidateStartedAt > 1600L) {
+            petCandidatePoint = new Point(target.x, target.y);
+            petCandidateFrames = 1;
+            petCandidateStartedAt = now;
+            return false;
+        }
+        int dx = target.x - petCandidatePoint.x;
+        int dy = target.y - petCandidatePoint.y;
+        if ((dx * dx) + (dy * dy) > (180 * 180)) {
+            petCandidatePoint = new Point(target.x, target.y);
+            petCandidateFrames = 1;
+            petCandidateStartedAt = now;
+            return false;
+        }
+        petCandidatePoint.x = (petCandidatePoint.x * 2 + target.x) / 3;
+        petCandidatePoint.y = (petCandidatePoint.y * 2 + target.y) / 3;
+        petCandidateFrames++;
+        int requiredFrames = detectionMode == EyeFocusSettings.DETECT_AUTO ? 5 : 4;
+        return petCandidateFrames >= requiredFrames;
+    }
+
     private void processFaces(FaceInfo[] faces) {
         if (!resumed || cameraMenuOpen || cameraEx == null || detectionMode == EyeFocusSettings.DETECT_PET) return;
         if (faces == null || faces.length == 0) return;
@@ -807,6 +846,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         }
         if (best == null) return;
         lastHumanFaceAt = SystemClock.uptimeMillis();
+        resetPetCandidate();
 
         leftEyePoint = normalizePoint(best.leftEye);
         rightEyePoint = normalizePoint(best.rightEye);
@@ -1400,6 +1440,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         return isKey(event, ScalarInput.ISV_KEY_PLAY, KeyEvent.KEYCODE_MEDIA_PLAY)
                 || isKey(event, ScalarInput.ISV_KEY_IR_PLAY, -1)
                 || isKey(event, ScalarInput.ISV_KEY_PREVIEW, -1)
+                || event.getKeyCode() == KeyEvent.KEYCODE_MEDIA_PLAY
                 || event.getKeyCode() == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE;
     }
 

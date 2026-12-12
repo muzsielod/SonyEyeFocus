@@ -167,11 +167,11 @@ public final class DiagnosticActivity extends Activity implements SurfaceHolder.
         footer.setTextColor(Color.LTGRAY);
         footer.setTextSize(12);
         footer.setPadding(12, 5, 12, 5);
-        footer.setText("ENTER: export .txt   S2: test magnification   DELETE: return\nAuto-saved log: " + AppLog.filePath());
+        footer.setText("ENTER: export .txt   S2: test magnification   DELETE: return\nAuto-saved log: " + AppLog.filePath(this));
         root.addView(footer, new LinearLayout.LayoutParams(-1, 38));
 
         setContentView(root);
-        logView.setText(AppLog.readAll());
+        logView.setText(AppLog.readAll(this));
         log("Diagnostic screen opened by long-pressing Delete in the main menu.");
         log("Android release=" + android.os.Build.VERSION.RELEASE
                 + " SDK=" + android.os.Build.VERSION.SDK_INT
@@ -357,7 +357,7 @@ public final class DiagnosticActivity extends Activity implements SurfaceHolder.
                 log("Document picker unavailable: " + error);
             }
         }
-        String savedPath = AppLog.exportCopy();
+        String savedPath = AppLog.exportCopy(this);
         Toast.makeText(this, "Log copy: " + savedPath, Toast.LENGTH_LONG).show();
         log("Diagnostic log snapshot saved: " + savedPath);
     }

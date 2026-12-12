@@ -11,6 +11,7 @@ import android.graphics.PointF;
 import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
 import android.provider.BaseColumns;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -24,6 +25,7 @@ import android.graphics.Color;
 
 import com.sony.scalar.media.AvindexContentInfo;
 import com.sony.scalar.provider.AvindexStore;
+import com.sony.scalar.sysutil.KeyStatus;
 import com.sony.scalar.sysutil.ScalarInput;
 
 import java.io.ByteArrayInputStream;
@@ -48,8 +50,24 @@ public final class ImageReviewActivity extends Activity {
     private int sourceWidth;
     private int sourceHeight;
     private int imageOrientation = 1;
-    private int zoomIndex = ZOOM_LEVELS.length - 1;
+    private int zoomIndex = 0;
     private boolean screenNailFallback;
+
+    private final Handler handler = new Handler();
+    private boolean resumed;
+    private boolean polledPlayPressed;
+
+    private final Runnable playbackKeyMonitor = new Runnable() {
+        public void run() {
+            if (!resumed || isFinishing()) return;
+            boolean pressed = isScalarKeyPressed(ScalarInput.ISV_KEY_PLAY)
+                    || isScalarKeyPressed(ScalarInput.ISV_KEY_IR_PLAY)
+                    || isScalarKeyPressed(ScalarInput.ISV_KEY_PREVIEW);
+            if (pressed && !polledPlayPressed) returnToLiveView();
+            polledPlayPressed = pressed;
+            handler.postDelayed(this, 80L);
+        }
+    };
 
     // A real EyeFocus tracking point is preferred for the most recent EyeFocus
     // capture. Other pictures get their own lightweight face/eye detection pass.
@@ -142,7 +160,7 @@ public final class ImageReviewActivity extends Activity {
 
     private void showSelectedImage() {
         recycleCurrentImage();
-        zoomIndex = ZOOM_LEVELS.length - 1;
+        zoomIndex = 0;
         anchorX = 0.5f;
         anchorY = 0.5f;
         anchorDescription = "image centre";
@@ -603,6 +621,8 @@ public final class ImageReviewActivity extends Activity {
     private boolean isPlay(KeyEvent event) {
         return isKey(event, ScalarInput.ISV_KEY_PLAY, KeyEvent.KEYCODE_MEDIA_PLAY)
                 || isKey(event, ScalarInput.ISV_KEY_IR_PLAY, -1)
+                || isKey(event, ScalarInput.ISV_KEY_PREVIEW, -1)
+                || event.getKeyCode() == KeyEvent.KEYCODE_MEDIA_PLAY
                 || event.getKeyCode() == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE;
     }
 
@@ -626,7 +646,36 @@ public final class ImageReviewActivity extends Activity {
     }
 
     private void returnToLiveView() {
+        handler.removeCallbacks(playbackKeyMonitor);
         finish();
+    }
+
+    private boolean isScalarKeyPressed(int scalarKey) {
+        try {
+            KeyStatus status = ScalarInput.getKeyStatus(scalarKey);
+            return status != null && status.valid == ScalarInput.VALID
+                    && status.status == ScalarInput.STATUS_ON;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        resumed = true;
+        polledPlayPressed = isScalarKeyPressed(ScalarInput.ISV_KEY_PLAY)
+                || isScalarKeyPressed(ScalarInput.ISV_KEY_IR_PLAY)
+                || isScalarKeyPressed(ScalarInput.ISV_KEY_PREVIEW);
+        handler.removeCallbacks(playbackKeyMonitor);
+        handler.postDelayed(playbackKeyMonitor, 80L);
+    }
+
+    @Override
+    protected void onPause() {
+        resumed = false;
+        handler.removeCallbacks(playbackKeyMonitor);
+        super.onPause();
     }
 
     @Override

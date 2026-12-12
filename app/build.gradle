@@ -8,8 +8,8 @@ android {
         applicationId "com.muzsielod.sonyeyefocus"
         minSdkVersion 10
         targetSdkVersion 10
-        versionCode 11
-        versionName "0.9.0-prototype"
+        versionCode 12
+        versionName "0.9.1-prototype"
     }
 
     compileOptions {

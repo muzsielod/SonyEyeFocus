@@ -15,6 +15,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import com.sony.scalar.sysutil.KeyStatus;
 import com.sony.scalar.sysutil.ScalarInput;
 
 public final class MainActivity extends Activity {
@@ -28,6 +29,34 @@ public final class MainActivity extends Activity {
     private int selected;
     private boolean deleteLongPressed;
     private boolean deleteIsDown;
+    private boolean resumed;
+    private boolean polledPlayPressed;
+    private boolean reviewOpening;
+
+    private final Runnable playbackKeyMonitor = new Runnable() {
+        public void run() {
+            if (!resumed || isFinishing()) return;
+            boolean pressed = isScalarKeyPressed(ScalarInput.ISV_KEY_PLAY)
+                    || isScalarKeyPressed(ScalarInput.ISV_KEY_IR_PLAY)
+                    || isScalarKeyPressed(ScalarInput.ISV_KEY_PREVIEW);
+            if (pressed && !polledPlayPressed && !reviewOpening) {
+                AppLog.write(MainActivity.this, "PLAY detected through ScalarInput key-status polling on main menu");
+                openPhotoReview();
+            }
+            polledPlayPressed = pressed;
+            handler.postDelayed(this, 80L);
+        }
+    };
+
+    private boolean isScalarKeyPressed(int scalarKey) {
+        try {
+            KeyStatus status = ScalarInput.getKeyStatus(scalarKey);
+            return status != null && status.valid == ScalarInput.VALID
+                    && status.status == ScalarInput.STATUS_ON;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
 
     private final Runnable deleteLongPress = new Runnable() {
         public void run() {
@@ -191,8 +220,15 @@ public final class MainActivity extends Activity {
     }
 
     private void openPhotoReview() {
+        if (reviewOpening) return;
+        reviewOpening = true;
         AppLog.write(this, "Opening EyeFocus photo review from main menu");
-        startActivity(new Intent(this, ImageReviewActivity.class));
+        try {
+            startActivity(new Intent(this, ImageReviewActivity.class));
+        } catch (Throwable error) {
+            reviewOpening = false;
+            AppLog.write(this, "Could not open EyeFocus photo review from main menu: " + error);
+        }
     }
 
     private static int scan(KeyEvent event) {
@@ -234,15 +270,29 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        resumed = true;
+        reviewOpening = false;
         // The long-press opens another Activity while Delete may still be held.
-        // Reset the key state when returning from Diagnostics so the next hold works.
         handler.removeCallbacks(deleteLongPress);
         deleteIsDown = false;
         renderMenu();
-        // Preserve the consumed long-press until a possible key-up is received.
-        // If key-up already happened while Diagnostics was foregrounded, the next
-        // key-down resets this flag before scheduling another hold.
-        
+        polledPlayPressed = isPlaybackKeyPressed();
+        handler.removeCallbacks(playbackKeyMonitor);
+        handler.postDelayed(playbackKeyMonitor, 80L);
+    }
+
+    private boolean isPlaybackKeyPressed() {
+        return isScalarKeyPressed(ScalarInput.ISV_KEY_PLAY)
+                || isScalarKeyPressed(ScalarInput.ISV_KEY_IR_PLAY)
+                || isScalarKeyPressed(ScalarInput.ISV_KEY_PREVIEW);
+    }
+
+    @Override
+    protected void onPause() {
+        resumed = false;
+        handler.removeCallbacks(playbackKeyMonitor);
+        handler.removeCallbacks(deleteLongPress);
+        super.onPause();
     }
 
     @Override
