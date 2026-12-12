@@ -78,6 +78,8 @@ public final class ImageReviewActivity extends Activity {
     // Anchor coordinates are always stored in the JPEG decoder's raw orientation.
     private float anchorX = 0.5f;
     private float anchorY = 0.5f;
+    private float subjectAnchorX = 0.5f;
+    private float subjectAnchorY = 0.5f;
     private String anchorDescription = "image centre";
 
     @Override
@@ -163,6 +165,8 @@ public final class ImageReviewActivity extends Activity {
         zoomIndex = 0;
         anchorX = 0.5f;
         anchorY = 0.5f;
+        subjectAnchorX = 0.5f;
+        subjectAnchorY = 0.5f;
         anchorDescription = "image centre";
 
         if (imageIds.length == 0) {
@@ -255,6 +259,8 @@ public final class ImageReviewActivity extends Activity {
         if (capturedEyeAnchorAvailable && selectedIndex == 0) {
             anchorX = capturedEyeX;
             anchorY = capturedEyeY;
+            subjectAnchorX = anchorX;
+            subjectAnchorY = anchorY;
             anchorDescription = "tracked EyeFocus eye";
             AppLog.write(this, "Photo review anchor: captured EyeFocus eye "
                     + anchorX + "," + anchorY);
@@ -373,6 +379,8 @@ public final class ImageReviewActivity extends Activity {
             float uprightX = clamp01(displayX / detectorBitmap.getWidth());
             float uprightY = clamp01(displayY / detectorBitmap.getHeight());
             setAnchorFromUprightImage(uprightX, uprightY);
+            subjectAnchorX = anchorX;
+            subjectAnchorY = anchorY;
             AppLog.write(this, "Photo review anchor: " + anchorDescription
                     + " raw=" + anchorX + "," + anchorY
                     + " confidence=" + bestFace.confidence()
@@ -380,6 +388,8 @@ public final class ImageReviewActivity extends Activity {
         } catch (Throwable error) {
             anchorX = 0.5f;
             anchorY = 0.5f;
+            subjectAnchorX = 0.5f;
+            subjectAnchorY = 0.5f;
             anchorDescription = "image centre";
             AppLog.write(this, "Photo review face detection failed; using centre: " + error);
         } finally {
@@ -543,9 +553,17 @@ public final class ImageReviewActivity extends Activity {
         return rotated;
     }
 
-    private void zoomIn() {
-        if (currentDecoder == null || zoomIndex >= ZOOM_LEVELS.length - 1) return;
-        zoomIndex++;
+    private void zoomToEye() {
+        if (currentDecoder == null) return;
+        anchorX = subjectAnchorX;
+        anchorY = subjectAnchorY;
+        zoomIndex = ZOOM_LEVELS.length - 1;
+        renderCurrentFrame();
+    }
+
+    private void showFullImage() {
+        if (currentDecoder == null) return;
+        zoomIndex = 0;
         renderCurrentFrame();
     }
 
@@ -568,7 +586,7 @@ public final class ImageReviewActivity extends Activity {
         String source = screenNailFallback ? "screen preview" : "full JPEG";
         infoView.setText((selectedIndex + 1) + " / " + imageIds.length + "    "
                 + imageNames[selectedIndex] + "    " + ZOOM_LEVELS[zoomIndex] + "x"
-                + "\nAF/MF: zoom in    CUSTOM 2: zoom out"
+                + "\nAF/MF: 8x eye/subject    CENTER: 1x    C2: zoom out one step"
                 + "\nLEFT/RIGHT: previous/next at fit, pan when zoomed"
                 + "    SCROLL WHEEL: previous/next photo"
                 + "\nZoom target: " + anchorDescription + "    Source: " + source
@@ -682,6 +700,8 @@ public final class ImageReviewActivity extends Activity {
                 || isKey(event, ScalarInput.ISV_KEY_RIGHT, KeyEvent.KEYCODE_DPAD_RIGHT)
                 || isKey(event, ScalarInput.ISV_KEY_UP, KeyEvent.KEYCODE_DPAD_UP)
                 || isKey(event, ScalarInput.ISV_KEY_DOWN, KeyEvent.KEYCODE_DPAD_DOWN)
+                || isKey(event, ScalarInput.ISV_KEY_ENTER, KeyEvent.KEYCODE_DPAD_CENTER)
+                || event.getKeyCode() == KeyEvent.KEYCODE_ENTER
                 || isDialClockwise(event)
                 || isDialCounterClockwise(event)
                 || event.getKeyCode() == KeyEvent.KEYCODE_BACK)) {
@@ -710,7 +730,12 @@ public final class ImageReviewActivity extends Activity {
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         if (isAfMf(event)) {
-            if (event.getRepeatCount() == 0) zoomIn();
+            if (event.getRepeatCount() == 0) zoomToEye();
+            return true;
+        }
+        if (isKey(event, ScalarInput.ISV_KEY_ENTER, KeyEvent.KEYCODE_DPAD_CENTER)
+                || keyCode == KeyEvent.KEYCODE_ENTER) {
+            if (event.getRepeatCount() == 0) showFullImage();
             return true;
         }
         if (isKey(event, ScalarInput.ISV_KEY_CUSTOM2, -1)) {

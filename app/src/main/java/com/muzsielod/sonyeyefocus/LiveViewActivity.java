@@ -1211,9 +1211,13 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     capturing = false;
                     clearCaptureShutterListener();
                     resumePreviewTracking();
-                    if (captureSucceeded[0] && (queuedShutterPresses > 0 || shutterHeld)) {
+                    if (reviewPending) {
+                        queuedShutterPresses = 0;
+                        shutterHeld = false;
+                    } else if (captureSucceeded[0] && (queuedShutterPresses > 0 || shutterHeld)) {
                         scheduleNextShutterCapture();
                     }
+                    openPendingPhotoReview();
                 }
             }
         };
@@ -1303,9 +1307,11 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                                     + SHUTTER_PREVIEW_SETTLE_MS + "ms");
                         }
                         resumePreviewTracking();
+                        openPendingPhotoReview();
                     } catch (Throwable restartError) {
                         AppLog.writeException(LiveViewActivity.this,
                                 "Preview recovery after capture request failure failed", restartError);
+                        openPendingPhotoReview();
                     }
                 }
             }
@@ -1656,6 +1662,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private int lastEventKeyCode;
     private int lastEventScanCode;
     private boolean reviewOpening;
+    private boolean reviewPending;
     private boolean polledPlayPressed;
 
     private final Runnable playbackKeyMonitor = new Runnable() {
@@ -1711,6 +1718,15 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     private void openPhotoReview() {
         if (reviewOpening) return;
+        if (capturing) {
+            reviewPending = true;
+            shutterHeld = false;
+            shutterSequenceActive = false;
+            queuedShutterPresses = 0;
+            AppLog.write(this,
+                    "Photo review requested during capture; opening after preview recovery");
+            return;
+        }
         reviewOpening = true;
         AppLog.write(this, "Opening EyeFocus photo review; keyCode="
                 + lastEventKeyCode + " scanCode=" + lastEventScanCode);
@@ -1726,6 +1742,12 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             reviewOpening = false;
             AppLog.write(this, "Could not open EyeFocus photo review: " + error);
         }
+    }
+
+    private void openPendingPhotoReview() {
+        if (!reviewPending || capturing) return;
+        reviewPending = false;
+        openPhotoReview();
     }
 
     @Override
