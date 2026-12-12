@@ -529,7 +529,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         }
     }
 
-    /** Discover native magnification levels but keep the preview full-frame until S1 is held. */
+    /** Discover native preview magnification levels for automatic or half-press-only tracking. */
     private void setupMagnifier() {
         try {
             Camera.Parameters parameters = normalCamera.getParameters();
@@ -764,7 +764,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             } else {
                 startSonyPreviewReader();
             }
-            updateStatus("Live view - full-frame preview; magnification disabled");
+            updateStatus(halfPressMagnificationEnabled
+                    ? "Live view - full frame; half-press to magnify"
+                    : "Live view - automatic eye magnification waiting for an eye");
         } catch (Throwable error) {
             AppLog.write(this, "Preview start failed: " + error);
             updateStatus("Preview start failed: " + error.getClass().getSimpleName());
@@ -1765,8 +1767,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     + " factor=" + factor + " center=(" + nextX + "," + nextY + ")");
         } catch (Throwable error) {
             magnificationRequestPending = false;
-            AppLog.writeException(this, "Native half-press magnification request failed", error);
-            updateStatus("Half-press magnification failed - see diagnostics");
+            AppLog.writeException(this, "Native eye magnification request failed", error);
+            updateStatus("Eye magnification failed - see diagnostics");
         }
     }
 
@@ -1806,7 +1808,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         if (pressed) {
             smoothedMagnificationEye = null;
             AppLog.write(this, "Half-shutter press detected via " + source
-                    + "; momentary eye magnification=" + halfPressMagnificationEnabled);
+                    + "; mode=" + (halfPressMagnificationEnabled ? "half-press-only" : "automatic"));
             if (halfPressMagnificationEnabled && currentEye != null) {
                 updateEyeMagnification(currentEye);
             } else if (halfPressMagnificationEnabled) {
