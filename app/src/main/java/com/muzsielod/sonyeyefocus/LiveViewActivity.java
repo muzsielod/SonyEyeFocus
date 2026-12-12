@@ -231,9 +231,20 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             handler.post(new Runnable() {
                 public void run() {
                     if (source != cameraEx) return;
+                    boolean wasMagnified = magnified;
+                    int previousFactor = magnificationFactor;
+                    int previousLevel = selectedMagnificationLevel;
                     magnified = enabled;
                     magnificationFactor = enabled ? factor : 100;
                     selectedMagnificationLevel = enabled ? level : 0;
+                    if (wasMagnified != enabled || previousFactor != magnificationFactor
+                            || previousLevel != selectedMagnificationLevel) {
+                        AppLog.write(LiveViewActivity.this,
+                                "Native preview magnification callback: enabled=" + enabled
+                                        + " factor=" + magnificationFactor
+                                        + " level=" + selectedMagnificationLevel
+                                        + " coords=" + coords);
+                    }
                     if (coords != null) {
                         try {
                             magnifierX = ((Integer) coords.first).intValue();
@@ -1548,17 +1559,21 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     }
 
     /**
-     * Select the currently sharper detected eye. When both eye measurements are
-     * available, prefer the eye that passed the sharpness threshold; otherwise
-     * use the higher measured score. Before measurements arrive, retain the
-     * configured eye-selection result instead of guessing a screen position.
+     * Use the eye already selected by EyeFocus (AUTO/LEFT/RIGHT). Focus scores
+     * are only a fallback when a current face callback has not produced a target;
+     * they must not override the user's eye-selection setting or use a stale eye.
      */
     private Point findFocusedAreaTarget() {
+        Point selected = copyPoint(currentEye);
+        if (selected != null) return selected;
+
         Point left = copyPoint(leftEyePoint);
         Point right = copyPoint(rightEyePoint);
+        if (eyeSelection == EyeFocusSettings.EYE_LEFT && left != null) return left;
+        if (eyeSelection == EyeFocusSettings.EYE_RIGHT && right != null) return right;
+
         boolean leftMeasured = left != null && leftSharpness.available;
         boolean rightMeasured = right != null && rightSharpness.available;
-
         if (leftMeasured && rightMeasured) {
             if (leftSharpness.good != rightSharpness.good) {
                 return copyPoint(leftSharpness.good ? left : right);
@@ -1567,8 +1582,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         }
         if (leftMeasured) return left;
         if (rightMeasured) return right;
-        if (currentEye != null) return copyPoint(currentEye);
-        return left != null ? left : right;
+        if (left != null && right == null) return left;
+        if (right != null && left == null) return right;
+        return null;
     }
 
     private void jumpToFocusedArea() {
@@ -1591,22 +1607,29 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             return;
         }
 
-        // Hold the chosen focus point. ENTER returns control to automatic eye tracking.
-        manualOverride = true;
+        // AF/MF recentres the magnifier on the selected eye without disabling
+        // the normal tracking loop. If automatic zoom is OFF, leave the position
+        // parked; otherwise subsequent face callbacks continue to follow the eye.
+        manualOverride = !runtimeAutoEnabled;
         currentEye = copyPoint(target);
         sharpnessEye = copyPoint(target);
         smoothedEye = copyPoint(target);
+        AppLog.write(this, "AF/MF focus jump requested: target=(" + target.x + "," + target.y + ")"
+                + " auto=" + runtimeAutoEnabled
+                + " alreadyMagnified=" + magnified
+                + " level=" + level
+                + " leftScore=" + scoreText(leftSharpness)
+                + " rightScore=" + scoreText(rightSharpness));
         if (magnified) {
             setMagnificationPosition(target.x, target.y);
         } else {
-            setMagnificationAtLevel(level, target.x, target.y);
+            startMagnification(target.x, target.y);
         }
 
-        AppLog.write(this, "AF/MF focus-jump target=(" + target.x + "," + target.y + ")"
-                + " leftScore=" + scoreText(leftSharpness) + (leftSharpness.good ? "/SHARP" : "/ADJUST")
-                + " rightScore=" + scoreText(rightSharpness) + (rightSharpness.good ? "/SHARP" : "/ADJUST"));
         updateEyeOverlay();
-        updateStatus("Jumped to sharper eye - ENTER resumes tracking");
+        updateStatus(runtimeAutoEnabled
+                ? "Focused eye magnified - tracking active"
+                : "Focused eye magnified - position held");
     }
 
     private void updateEyeOverlay() {
