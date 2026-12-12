@@ -177,7 +177,7 @@ public final class DiagnosticActivity extends Activity implements SurfaceHolder.
                 + " SDK=" + android.os.Build.VERSION.SDK_INT
                 + " model=" + android.os.Build.MODEL);
         log("App target: original Sony A7 ILCE-7 firmware 3.20.");
-        log("Diagnostic log path: " + AppLog.filePath());
+        log("Diagnostic log path: " + AppLog.filePath(this));
     }
 
     @Override
@@ -372,7 +372,7 @@ public final class DiagnosticActivity extends Activity implements SurfaceHolder.
         try {
             output = getContentResolver().openOutputStream(uri);
             if (output == null) throw new IOException("Could not open selected destination");
-            output.write(AppLog.readAll().getBytes("UTF-8"));
+            output.write(AppLog.readAll(this).getBytes("UTF-8"));
             output.flush();
             log("Diagnostics exported successfully to " + uri);
             Toast.makeText(this, "Diagnostics exported.", Toast.LENGTH_SHORT).show();
