@@ -13,6 +13,7 @@ The application is a **manual-focus aid with two eye-magnification modes**. By d
 ## Development
 The current release includes:
 - Native camera live view using Sony `CameraEx`.
+- Compact three-line live-view status HUD with a bottom inset to keep all preview text visible.
 - Sony human face-detection metadata and `FaceInfo.leftEye/rightEye` markers (no software pet detection).
 - Automatic native eye magnification and tracking by default; optional half-press-only mode magnifies the eye only while S1 is held and returns to full-frame on release.
 - Configurable native magnification level (2x, 4x, 5.9x, or the camera's maximum supported level).
