@@ -8,8 +8,8 @@ android {
         applicationId "com.muzsielod.sonyeyefocus"
         minSdkVersion 10
         targetSdkVersion 10
-        versionCode 22
-        versionName "0.9.11-auto-iso-parameter-fix"
+        versionCode 23
+        versionName "0.9.12-camera-min-shutter-limit"
     }
 
     compileOptions {
