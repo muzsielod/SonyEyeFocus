@@ -19,6 +19,7 @@ import android.view.SurfaceView;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
+import android.util.Pair;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 
@@ -116,6 +117,28 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private CameraEx.AutoPictureReviewControl autoPictureReviewControl;
     private int cameraPictureReviewTime;
     private boolean cameraPictureReviewTimeSaved;
+
+    private List magnificationLevels = new ArrayList();
+    private boolean halfPressMagnificationEnabled;
+    private boolean halfShutterHeld;
+    private boolean polledHalfShutterPressed;
+    private boolean magnified;
+    private boolean magnificationRequestPending;
+    private int magnificationChoice;
+    private int selectedMagnificationLevel = -1;
+    private int magnificationFactor = 100;
+    private int magnifierX;
+    private int magnifierY;
+    private int magnifierLimit;
+    private long lastMagnifierUpdateAt;
+    private Point magnificationEye;
+    private Point smoothedMagnificationEye;
+
+    private int minimumShutterSpeedDenominator;
+    private String previousAutoMinShutterMode;
+    private Pair<Integer, Integer> previousAutoMinShutterValue;
+    private boolean previousAutoMinShutterSaved;
+    private boolean autoMinShutterApplied;
 
     private boolean resumed;
     private boolean previewStarted;
@@ -260,6 +283,54 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         }
     };
 
+    private final CameraEx.PreviewMagnificationListener magnificationListener =
+            new CameraEx.PreviewMagnificationListener() {
+        public void onChanged(final boolean enabled, final int factor, final int level,
+                              final Pair coords, final CameraEx source) {
+            handler.post(new Runnable() {
+                public void run() {
+                    if (source != cameraEx) return;
+                    if (enabled && (!halfPressMagnificationEnabled || !halfShutterHeld
+                            || capturing || shutterSequenceActive || cameraMenuOpen)) {
+                        try { source.stopPreviewMagnification(); } catch (Throwable ignored) {}
+                        clearMagnificationState();
+                        return;
+                    }
+                    magnificationRequestPending = false;
+                    magnified = enabled;
+                    magnificationFactor = enabled ? factor : 100;
+                    selectedMagnificationLevel = enabled ? level : -1;
+                    if (coords != null) {
+                        try {
+                            magnifierX = ((Integer) coords.first).intValue();
+                            magnifierY = ((Integer) coords.second).intValue();
+                        } catch (Throwable ignored) {}
+                    }
+                    updateMagnifierLimit();
+                    updateEyeOverlay();
+                    if (enabled) {
+                        AppLog.write(LiveViewActivity.this,
+                                "Half-press native magnification confirmed: level=" + level
+                                        + " factor=" + factor + " center=("
+                                        + magnifierX + "," + magnifierY + ")");
+                        updateStatus("Half-press focus assist active");
+                    } else {
+                        magnificationEye = null;
+                        updateStatus(halfShutterHeld
+                                ? "Half-press held - waiting for eye"
+                                : "Full frame - release focus assist");
+                    }
+                }
+            });
+        }
+
+        public void onInfoUpdated(boolean enabled, Pair coords, CameraEx source) {
+            if (source != cameraEx) return;
+            AppLog.write(LiveViewActivity.this,
+                    "Native preview magnification info enabled=" + enabled + " coords=" + coords);
+        }
+    };
+
     @Override
     public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -268,6 +339,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 WindowManager.LayoutParams.FLAG_FULLSCREEN);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
+        halfPressMagnificationEnabled = EyeFocusSettings.halfPressMagnification(this);
+        magnificationChoice = EyeFocusSettings.magnificationChoice(this);
+        minimumShutterSpeedDenominator = EyeFocusSettings.minAutoIsoShutterDenominator(this);
         eyeSelection = EyeFocusSettings.eyeSelection(this);
         sensitivity = EyeFocusSettings.sensitivity(this);
         eyeLossHoldSeconds = EyeFocusSettings.eyeLossHoldSeconds(this);
@@ -296,7 +370,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         root.addView(statusView, hud);
 
         setContentView(root);
-        AppLog.write(this, "Live view activity opened in full-frame mode; preview magnification is disabled"
+        AppLog.write(this, "Live View opened. halfPressMagnification=" + halfPressMagnificationEnabled
+                + " magnificationChoice=" + magnificationChoice
+                + " minAutoIsoShutter=1/" + minimumShutterSpeedDenominator
                 + " eye=" + eyeSelection + " sensitivity=" + sensitivity);
     }
 
@@ -307,6 +383,12 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         SonyAppInfo.notifyShooting(this);
         photoViewerOpening = false;
         cameraMenuOpen = false;
+        halfPressMagnificationEnabled = EyeFocusSettings.halfPressMagnification(this);
+        magnificationChoice = EyeFocusSettings.magnificationChoice(this);
+        minimumShutterSpeedDenominator = EyeFocusSettings.minAutoIsoShutterDenominator(this);
+        halfShutterHeld = isHalfShutterPressed();
+        polledHalfShutterPressed = halfShutterHeld;
+        smoothedMagnificationEye = null;
         if (eyeOverlay != null) eyeOverlay.setVisibility(View.VISIBLE);
         if (statusView != null) statusView.setVisibility(View.VISIBLE);
         if (photoReviewReturnPending) {
@@ -327,6 +409,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         }
         handler.removeCallbacks(lossMonitor);
         handler.postDelayed(lossMonitor, 300L);
+        handler.removeCallbacks(halfPressKeyMonitor);
+        handler.postDelayed(halfPressKeyMonitor, 80L);
         polledPlaybackKeyPressed = isPlaybackKeyPressed();
         handler.removeCallbacks(playbackKeyMonitor);
         handler.postDelayed(playbackKeyMonitor, 80L);
@@ -344,6 +428,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         handler.removeCallbacks(lossMonitor);
         handler.removeCallbacks(captureKeyMonitor);
         handler.removeCallbacks(playbackKeyMonitor);
+        handler.removeCallbacks(halfPressKeyMonitor);
+        halfShutterHeld = false;
+        polledHalfShutterPressed = false;
         polledPlaybackKeyPressed = false;
         releaseCamera();
         super.onPause();
@@ -411,7 +498,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     + " focusMode=" + parameters.getFocusMode()
                     + " eyeLossHold=" + EyeFocusSettings.eyeLossHoldLabel(eyeLossHoldSeconds));
 
-            ensureFullFramePreview();
+            applyMinimumShutterSpeed();
+            setupMagnifier();
             setupFaceDetection(parameters);
             startPreview();
         } catch (Throwable error) {
@@ -421,15 +509,141 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         }
     }
 
-    /** Ensure no magnified preview is inherited from a previous camera-app session. */
-    private void ensureFullFramePreview() {
+    /** Discover native magnification levels but keep the preview full-frame until S1 is held. */
+    private void setupMagnifier() {
         try {
+            Camera.Parameters parameters = normalCamera.getParameters();
+            CameraEx.ParametersModifier modifier = cameraEx.createParametersModifier(parameters);
+            magnificationLevels = modifier.getSupportedPreviewMagnification();
+            cameraEx.setPreviewMagnificationListener(magnificationListener);
+            StringBuilder values = new StringBuilder();
+            if (magnificationLevels != null) {
+                for (int i = 0; i < magnificationLevels.size(); i++) {
+                    Object value = magnificationLevels.get(i);
+                    if (!(value instanceof Integer)) continue;
+                    int level = ((Integer) value).intValue();
+                    int ratio = cameraEx.getPreviewMagnificationRatio(level);
+                    if (values.length() > 0) values.append(", ");
+                    values.append(level).append("=>").append(formatFactor(ratio));
+                }
+            }
+            AppLog.write(this, "Native preview magnification levels: " + values);
             cameraEx.stopPreviewMagnification();
-            AppLog.write(this, "Native preview magnification stopped; full-frame preview only");
+            clearMagnificationState();
+            if (halfPressMagnificationEnabled
+                    && (magnificationLevels == null || magnificationLevels.size() == 0)) {
+                updateStatus("Half-press magnification not supported by this camera");
+            }
         } catch (Throwable error) {
-            AppLog.write(this, "Native preview magnification reset unavailable: " + error);
+            magnificationLevels = new ArrayList();
+            AppLog.writeException(this, "Native preview magnification setup failed", error);
+            if (halfPressMagnificationEnabled) {
+                updateStatus("Half-press magnification unavailable - see diagnostics");
+            }
         }
         updateEyeOverlay();
+    }
+
+    /** Apply Sony's native ISO Auto minimum-shutter-speed control when the body exposes it. */
+    private void applyMinimumShutterSpeed() {
+        if (minimumShutterSpeedDenominator <= 0 || normalCamera == null || cameraEx == null) return;
+        try {
+            Camera.Parameters parameters = normalCamera.getParameters();
+            CameraEx.ParametersModifier modifier = cameraEx.createParametersModifier(parameters);
+            List supportedModes = modifier.getSupportedIsoAutoMinShutterSpeedModes();
+            List supportedValues = modifier.getSupportedIsoAutoMinShutterSpeedValues();
+            AppLog.write(this, "ISO Auto minimum shutter support: modes=" + supportedModes
+                    + " values=" + supportedValues);
+            if (supportedModes == null || !supportedModes.contains("manual")
+                    || supportedValues == null || supportedValues.size() == 0) {
+                updateStatus("Camera does not expose manual ISO Auto minimum shutter speed");
+                AppLog.write(this, "ISO Auto minimum shutter request skipped: manual mode/value not supported");
+                return;
+            }
+
+            Pair<Integer, Integer> chosen = chooseSupportedShutterValue(
+                    supportedValues, minimumShutterSpeedDenominator);
+            if (chosen == null) {
+                updateStatus("Requested minimum shutter speed is not supported");
+                AppLog.write(this, "ISO Auto minimum shutter request skipped: no usable native values");
+                return;
+            }
+
+            previousAutoMinShutterMode = modifier.getIsoAutoMinShutterSpeedMode();
+            previousAutoMinShutterValue = modifier.getIsoAutoMinShutterSpeedValue();
+            previousAutoMinShutterSaved = true;
+
+            modifier.setIsoAutoMinShutterSpeedMode("manual");
+            modifier.setIsoAutoMinShutterSpeedValue(chosen);
+            normalCamera.setParameters(parameters);
+            autoMinShutterApplied = true;
+            AppLog.write(this, "Applied Sony ISO Auto minimum shutter speed "
+                    + chosen.first + "/" + chosen.second + " (requested 1/"
+                    + minimumShutterSpeedDenominator + ")");
+        } catch (Throwable error) {
+            autoMinShutterApplied = false;
+            AppLog.writeException(this, "Could not apply ISO Auto minimum shutter speed", error);
+            updateStatus("ISO Auto minimum shutter setting failed - see diagnostics");
+        }
+    }
+
+    private Pair<Integer, Integer> chooseSupportedShutterValue(List supportedValues,
+                                                                 int requestedDenominator) {
+        double targetSeconds = 1.0 / requestedDenominator;
+        Pair<Integer, Integer> best = null;
+        double bestDifference = Double.MAX_VALUE;
+        Pair<Integer, Integer> fastest = null;
+        double fastestSeconds = Double.MAX_VALUE;
+        for (int i = 0; i < supportedValues.size(); i++) {
+            Object value = supportedValues.get(i);
+            if (!(value instanceof Pair)) continue;
+            Pair pair = (Pair) value;
+            if (!(pair.first instanceof Integer) || !(pair.second instanceof Integer)) continue;
+            int numerator = ((Integer) pair.first).intValue();
+            int denominator = ((Integer) pair.second).intValue();
+            if (numerator <= 0 || denominator <= 0) continue;
+            Pair<Integer, Integer> candidate = new Pair<Integer, Integer>(
+                    Integer.valueOf(numerator), Integer.valueOf(denominator));
+            double seconds = numerator / (double) denominator;
+            if (seconds < fastestSeconds) {
+                fastestSeconds = seconds;
+                fastest = candidate;
+            }
+            // Never choose a shutter slower than the requested threshold.
+            if (seconds <= targetSeconds) {
+                double difference = targetSeconds - seconds;
+                if (difference < bestDifference) {
+                    bestDifference = difference;
+                    best = candidate;
+                }
+            }
+        }
+        return best != null ? best : fastest;
+    }
+
+    private void restoreMinimumShutterSpeed() {
+        if (!autoMinShutterApplied || !previousAutoMinShutterSaved
+                || normalCamera == null || cameraEx == null) return;
+        try {
+            Camera.Parameters parameters = normalCamera.getParameters();
+            CameraEx.ParametersModifier modifier = cameraEx.createParametersModifier(parameters);
+            String mode = previousAutoMinShutterMode == null
+                    ? "auto" : previousAutoMinShutterMode;
+            modifier.setIsoAutoMinShutterSpeedMode(mode);
+            if ("manual".equals(mode) && previousAutoMinShutterValue != null) {
+                modifier.setIsoAutoMinShutterSpeedValue(previousAutoMinShutterValue);
+            }
+            normalCamera.setParameters(parameters);
+            AppLog.write(this, "Restored camera ISO Auto minimum shutter setting: mode="
+                    + mode + " value=" + previousAutoMinShutterValue);
+        } catch (Throwable error) {
+            AppLog.writeException(this, "Could not restore previous ISO Auto minimum shutter setting", error);
+        } finally {
+            autoMinShutterApplied = false;
+            previousAutoMinShutterSaved = false;
+            previousAutoMinShutterMode = null;
+            previousAutoMinShutterValue = null;
+        }
     }
 
     private void disableCameraAutoReview() {
@@ -838,6 +1052,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         }
 
         currentEye = new Point(eye.x, eye.y);
+        if (halfShutterHeld && halfPressMagnificationEnabled) {
+            updateHalfPressMagnification(currentEye);
+        }
         lastEyeSeenAt = SystemClock.uptimeMillis();
         updateEyeOverlay();
         if (Math.abs(eye.x - lastEyeX) > 80 || Math.abs(eye.y - lastEyeY) > 80
@@ -1093,6 +1310,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private void requestShutterCapture() {
+        stopHalfPressMagnification("Full shutter pressed - return to full-frame capture");
         shutterSequenceActive = true;
         long remaining = nextCaptureAllowedAt - SystemClock.uptimeMillis();
         if (capturing || !previewStarted || remaining > 0L) {
@@ -1131,6 +1349,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         queuedShutterPresses = 0;
         stopSonyPreviewReader();
         if (cameraEx != null) {
+            stopHalfPressMagnification("Camera released");
+            restoreMinimumShutterSpeed();
             if (capturing) {
                 try {
                     cameraEx.cancelTakePicture();
@@ -1155,6 +1375,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             }
             try { cameraEx.stopFaceDetection(); } catch (Throwable ignored) {}
             try { cameraEx.stopPreviewMagnification(); } catch (Throwable ignored) {}
+            try { cameraEx.setPreviewMagnificationListener(null); } catch (Throwable ignored) {}
             try { cameraEx.setFaceDetectionListener(null); } catch (Throwable ignored) {}
         }
         if (normalCamera != null) {
@@ -1173,6 +1394,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         previewStarted = false;
         faceDetectionStarted = false;
         capturing = false;
+        clearMagnificationState();
         currentEye = null;
         leftEyePoint = rightEyePoint = null;
         leftSharpness.reset();
@@ -1200,8 +1422,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private void updateEyeOverlay() {
         if (eyeOverlay != null) {
             SharpnessMeter selected = selectedSharpnessMeter();
-            eyeOverlay.setTargets(leftEyePoint, rightEyePoint, currentEye, false,
-                    false, 0, 0, 100,
+            eyeOverlay.setTargets(leftEyePoint, rightEyePoint, currentEye, magnified,
+                    false, magnifierX, magnifierY, magnificationFactor,
                     leftSharpness.available, leftSharpness.good, leftSharpness.score,
                     rightSharpness.available, rightSharpness.good, rightSharpness.score,
                     selected != null && selected.available,
@@ -1319,12 +1541,16 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         String focusText = "L " + scoreText(leftSharpness) + "  R " + scoreText(rightSharpness);
         String holdText = eyeLossHoldSeconds == 0 ? "HOLD: UNTIL SHUTTER"
                 : "HOLD: " + eyeLossHoldSeconds + "s";
+        holdText += "  |  MIN SS: " + EyeFocusSettings.minAutoIsoShutterLabel(
+                minimumShutterSpeedDenominator);
         String previewText = previewCallbackSeen ? "ANDROID PREVIEW"
                 : (previewSequenceFrameSeen ? "SONY PREVIEW"
                 : (previewSequenceFailed ? "PREVIEW DATA UNAVAILABLE" : "WAITING FOR PREVIEW DATA"));
         final String controls = shutterSequenceActive
                 ? "SHUTTER: photo  |  HOLD: continuous  |  RELEASE: stop"
-                : "PLAY: last photo  |  SHUTTER: capture  |  MENU: camera menu";
+                : (halfPressMagnificationEnabled
+                    ? "HALF-PRESS: magnify eye  |  PLAY: photo  |  SHUTTER: capture"
+                    : "PLAY: last photo  |  SHUTTER: capture  |  MENU: camera menu");
         final String text = message + "\n" + focusText + "  " + holdText
                 + "  |  " + previewText + "\n" + controls;
         if (statusView != null) statusView.setText(text);
@@ -1342,6 +1568,183 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 || isKey(event, ScalarInput.ISV_KEY_PREVIEW, -1)
                 || event.getKeyCode() == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE;
     }
+
+    private static String formatFactor(int ratio) {
+        return String.format(java.util.Locale.US, "%.1fx", ratio / 100.0);
+    }
+
+    private Integer getSelectedMagnificationLevel() {
+        if (magnificationLevels == null || magnificationLevels.size() == 0 || cameraEx == null) return null;
+        int target = magnificationChoice == EyeFocusSettings.MAG_2X ? 200
+                : (magnificationChoice == EyeFocusSettings.MAG_4X ? 400
+                : (magnificationChoice == EyeFocusSettings.MAG_5_9X ? 590 : Integer.MAX_VALUE));
+        Integer selected = null;
+        int smallestDifference = Integer.MAX_VALUE;
+        int maximumRatio = Integer.MIN_VALUE;
+        Integer maximumLevel = null;
+        for (int i = 0; i < magnificationLevels.size(); i++) {
+            Object value = magnificationLevels.get(i);
+            if (!(value instanceof Integer)) continue;
+            int level = ((Integer) value).intValue();
+            try {
+                int ratio = cameraEx.getPreviewMagnificationRatio(level);
+                if (ratio > maximumRatio) {
+                    maximumRatio = ratio;
+                    maximumLevel = Integer.valueOf(level);
+                }
+                int difference = Math.abs(ratio - target);
+                if (difference < smallestDifference) {
+                    smallestDifference = difference;
+                    selected = Integer.valueOf(level);
+                }
+            } catch (Throwable error) {
+                AppLog.write(this, "Could not read native magnification ratio for level "
+                        + level + ": " + error);
+            }
+        }
+        if (magnificationChoice == EyeFocusSettings.MAG_MAX) {
+            AppLog.write(this, "MAX magnification selected: nativeLevel="
+                    + maximumLevel + " ratio=" + maximumRatio);
+            return maximumLevel;
+        }
+        return selected;
+    }
+
+    private int ratioForLevel(int level) {
+        if (cameraEx == null) return 100;
+        try {
+            return Math.max(100, cameraEx.getPreviewMagnificationRatio(level));
+        } catch (Throwable ignored) {
+            return 200;
+        }
+    }
+
+    private void updateMagnifierLimit() {
+        magnifierLimit = magnificationFactor > 100
+                ? Math.max(0, 1000 - (100000 / magnificationFactor)) : 0;
+    }
+
+    private void updateHalfPressMagnification(Point eye) {
+        if (!halfPressMagnificationEnabled || !halfShutterHeld || cameraEx == null
+                || !previewStarted || capturing || shutterSequenceActive || cameraMenuOpen
+                || eye == null || magnificationRequestPending) return;
+
+        int alphaPercent = sensitivity == EyeFocusSettings.SENS_LOW ? 22
+                : (sensitivity == EyeFocusSettings.SENS_HIGH ? 68 : 43);
+        if (smoothedMagnificationEye == null) {
+            smoothedMagnificationEye = copyPoint(eye);
+        } else {
+            smoothedMagnificationEye.x += Math.round((eye.x - smoothedMagnificationEye.x)
+                    * (alphaPercent / 100.0f));
+            smoothedMagnificationEye.y += Math.round((eye.y - smoothedMagnificationEye.y)
+                    * (alphaPercent / 100.0f));
+        }
+
+        long now = SystemClock.uptimeMillis();
+        if (magnified) {
+            int deadband = sensitivity == EyeFocusSettings.SENS_LOW ? 34
+                    : (sensitivity == EyeFocusSettings.SENS_HIGH ? 9 : 18);
+            if (now - lastMagnifierUpdateAt < 100L) return;
+            if (Math.abs(smoothedMagnificationEye.x - magnifierX) < deadband
+                    && Math.abs(smoothedMagnificationEye.y - magnifierY) < deadband) return;
+        } else if (now - lastMagnifierUpdateAt < 160L) {
+            return;
+        }
+
+        Integer level = magnified ? Integer.valueOf(selectedMagnificationLevel)
+                : getSelectedMagnificationLevel();
+        if (level == null) {
+            updateStatus("Native eye magnification is unavailable on this camera");
+            return;
+        }
+        setMagnificationAtLevel(level.intValue(), smoothedMagnificationEye.x,
+                smoothedMagnificationEye.y);
+    }
+
+    private void setMagnificationAtLevel(int level, int x, int y) {
+        if (cameraEx == null || !halfPressMagnificationEnabled || !halfShutterHeld
+                || capturing || shutterSequenceActive || cameraMenuOpen) return;
+        int factor = ratioForLevel(level);
+        int limit = Math.max(0, 1000 - (100000 / factor));
+        int nextX = EyeFocusSettings.clamp(x, -limit, limit);
+        int nextY = EyeFocusSettings.clamp(y, -limit, limit);
+        try {
+            cameraEx.setPreviewMagnification(level, new Pair<Integer, Integer>(
+                    Integer.valueOf(nextX), Integer.valueOf(nextY)));
+            magnificationRequestPending = true;
+            selectedMagnificationLevel = level;
+            magnificationFactor = factor;
+            magnifierLimit = limit;
+            magnifierX = nextX;
+            magnifierY = nextY;
+            magnificationEye = copyPoint(currentEye);
+            lastMagnifierUpdateAt = SystemClock.uptimeMillis();
+            AppLog.write(this, "Half-press eye magnification request level=" + level
+                    + " factor=" + factor + " center=(" + nextX + "," + nextY + ")");
+        } catch (Throwable error) {
+            magnificationRequestPending = false;
+            AppLog.writeException(this, "Native half-press magnification request failed", error);
+            updateStatus("Half-press magnification failed - see diagnostics");
+        }
+    }
+
+    private void clearMagnificationState() {
+        magnified = false;
+        magnificationRequestPending = false;
+        magnificationFactor = 100;
+        selectedMagnificationLevel = -1;
+        magnifierX = 0;
+        magnifierY = 0;
+        magnifierLimit = 0;
+        magnificationEye = null;
+        lastMagnifierUpdateAt = 0L;
+        smoothedMagnificationEye = null;
+        updateEyeOverlay();
+    }
+
+    private void stopHalfPressMagnification(String reason) {
+        if (cameraEx != null && (magnified || magnificationRequestPending || halfShutterHeld)) {
+            try {
+                cameraEx.stopPreviewMagnification();
+                AppLog.write(this, "Native preview magnification stopped: " + reason);
+            } catch (Throwable error) {
+                AppLog.writeException(this, "Could not stop native preview magnification", error);
+            }
+        }
+        clearMagnificationState();
+        if (resumed && !cameraMenuOpen && !capturing && !shutterSequenceActive) {
+            updateStatus(reason);
+        }
+    }
+
+    private void setHalfShutterHeld(boolean pressed, String source) {
+        polledHalfShutterPressed = pressed;
+        if (halfShutterHeld == pressed) return;
+        halfShutterHeld = pressed;
+        if (pressed) {
+            smoothedMagnificationEye = null;
+            AppLog.write(this, "Half-shutter press detected via " + source
+                    + "; momentary eye magnification=" + halfPressMagnificationEnabled);
+            if (halfPressMagnificationEnabled && currentEye != null) {
+                updateHalfPressMagnification(currentEye);
+            } else if (halfPressMagnificationEnabled) {
+                updateStatus("Half-press held - waiting for face/eye detection");
+            }
+        } else {
+            stopHalfPressMagnification("Half-shutter released - full-frame preview");
+        }
+    }
+
+    private final Runnable halfPressKeyMonitor = new Runnable() {
+        public void run() {
+            if (!resumed || isFinishing()) return;
+            boolean pressed = isHalfShutterPressed();
+            if (pressed != polledHalfShutterPressed) {
+                setHalfShutterHeld(pressed, "ScalarInput key-status polling");
+            }
+            handler.postDelayed(this, 80L);
+        }
+    };
 
     private void openPhotoViewer() {
         if (photoViewerOpening || cameraMenuOpen || capturing
@@ -1416,6 +1819,11 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 || isScalarKeyPressed(ScalarInput.ISV_KEY_PREVIEW);
     }
 
+    private boolean isHalfShutterPressed() {
+        return isScalarKeyPressed(ScalarInput.ISV_KEY_S1_1)
+                || isScalarKeyPressed(ScalarInput.ISV_KEY_S1_2);
+    }
+
     private boolean isScalarKeyKnownReleased(int scalarKey) {
         try {
             KeyStatus status = ScalarInput.getKeyStatus(scalarKey);
@@ -1442,6 +1850,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         } else if (event.getAction() == KeyEvent.ACTION_UP
                 && (isKey(event, ScalarInput.ISV_KEY_S1_1, -1)
                 || isKey(event, ScalarInput.ISV_KEY_S1_2, -1))) {
+            setHalfShutterHeld(false, "Android key-up");
             return true;
         } else if (event.getAction() == KeyEvent.ACTION_UP
                 && (isKey(event, ScalarInput.ISV_KEY_DELETE, -1)
@@ -1493,7 +1902,10 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         }
         if (isKey(event, ScalarInput.ISV_KEY_S1_1, -1)
                 || isKey(event, ScalarInput.ISV_KEY_S1_2, -1)) {
-            // Do not invoke autofocus: EyeFocus is deliberately a manual-focus assistant.
+            // Half-press is a temporary magnifier trigger only; never invoke autofocus.
+            if (event.getRepeatCount() == 0) {
+                setHalfShutterHeld(true, "Android key-down");
+            }
             return true;
         }
         if (isKey(event, ScalarInput.ISV_KEY_S2, KeyEvent.KEYCODE_CAMERA)) {
