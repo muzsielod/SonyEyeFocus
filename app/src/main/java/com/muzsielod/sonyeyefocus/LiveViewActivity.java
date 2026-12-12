@@ -379,6 +379,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     protected void onResume() {
         super.onResume();
         resumed = true;
+        SonyAppInfo.notifyShooting(this);
         photoViewerOpening = false;
         cameraMenuOpen = false;
         if (eyeOverlay != null) eyeOverlay.setVisibility(View.VISIBLE);
@@ -1683,7 +1684,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private boolean isPlaybackKey(KeyEvent event) {
-        return isKey(event, ScalarInput.ISV_KEY_PLAY, KeyEvent.KEYCODE_MEDIA_PLAY)
+        return event.getScanCode() == SonyAppInfo.SCAN_CODE_PLAYBACK
+                || isKey(event, ScalarInput.ISV_KEY_PLAY, KeyEvent.KEYCODE_MEDIA_PLAY)
                 || isKey(event, ScalarInput.ISV_KEY_IR_PLAY, -1)
                 || isKey(event, ScalarInput.ISV_KEY_PREVIEW, -1)
                 || event.getKeyCode() == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE;
