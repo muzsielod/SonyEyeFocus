@@ -147,7 +147,7 @@ public final class DiagnosticActivity extends Activity implements SurfaceHolder.
         export.setGravity(Gravity.CENTER);
         export.setPadding(12, 8, 12, 8);
         export.setBackgroundColor(Color.rgb(35, 75, 110));
-        export.setText("EXPORT DIAGNOSTICS AS .TXT");
+        export.setText("LOG FILE: /mnt/sdcard/LOG/log.txt");
         export.setFocusable(true);
         export.setClickable(true);
         export.setOnClickListener(new View.OnClickListener() {
@@ -167,7 +167,7 @@ public final class DiagnosticActivity extends Activity implements SurfaceHolder.
         footer.setTextColor(Color.LTGRAY);
         footer.setTextSize(12);
         footer.setPadding(12, 5, 12, 5);
-        footer.setText("ENTER: export .txt   S2: test magnification   DELETE: return\nAuto-saved log: " + AppLog.filePath(this));
+        footer.setText("ENTER: export .txt   S2: test magnification   DELETE: return\nLive diagnostic log: " + AppLog.filePath(this));
         root.addView(footer, new LinearLayout.LayoutParams(-1, 38));
 
         setContentView(root);
@@ -345,43 +345,9 @@ public final class DiagnosticActivity extends Activity implements SurfaceHolder.
 
 
     private void exportDiagnostics() {
-        if (android.os.Build.VERSION.SDK_INT >= 19) {
-            try {
-                Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-                intent.addCategory(Intent.CATEGORY_OPENABLE);
-                intent.setType("text/plain");
-                intent.putExtra(Intent.EXTRA_TITLE, "SonyEyeFocus-diagnostics.txt");
-                startActivityForResult(intent, REQUEST_EXPORT_LOG);
-                return;
-            } catch (Throwable error) {
-                log("Document picker unavailable: " + error);
-            }
-        }
-        String savedPath = AppLog.exportCopy(this);
-        Toast.makeText(this, "Log copy: " + savedPath, Toast.LENGTH_LONG).show();
-        log("Diagnostic log snapshot saved: " + savedPath);
-    }
-
-    @Override
-    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode != REQUEST_EXPORT_LOG || resultCode != RESULT_OK || data == null) return;
-        Uri uri = data.getData();
-        if (uri == null) { log("Export cancelled: no destination selected."); return; }
-        OutputStream output = null;
-        try {
-            output = getContentResolver().openOutputStream(uri);
-            if (output == null) throw new IOException("Could not open selected destination");
-            output.write(AppLog.readAll(this).getBytes("UTF-8"));
-            output.flush();
-            log("Diagnostics exported successfully to " + uri);
-            Toast.makeText(this, "Diagnostics exported.", Toast.LENGTH_SHORT).show();
-        } catch (Throwable error) {
-            log("Diagnostics export failed: " + error);
-            Toast.makeText(this, "Export failed: " + error.getClass().getSimpleName(), Toast.LENGTH_LONG).show();
-        } finally {
-            if (output != null) try { output.close(); } catch (Exception ignored) {}
-        }
+        String path = AppLog.filePath(this);
+        Toast.makeText(this, "Diagnostic log: " + path, Toast.LENGTH_LONG).show();
+        log("Diagnostic log location: " + path);
     }
 
     private void log(String message) {
