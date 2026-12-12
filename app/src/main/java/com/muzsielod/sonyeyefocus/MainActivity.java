@@ -15,49 +15,20 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
-import com.sony.scalar.sysutil.KeyStatus;
 import com.sony.scalar.sysutil.ScalarInput;
 
 public final class MainActivity extends Activity {
     private static final long DELETE_LONG_PRESS_MS = 850L;
 
     private final Handler handler = new Handler();
-    private final TextView[] rows = new TextView[8];
+    private final TextView[] rows = new TextView[7];
     private LinearLayout menu;
     private ScrollView menuScroll;
     private TextView footer;
     private int selected;
     private boolean deleteLongPressed;
     private boolean deleteIsDown;
-    private boolean resumed;
-    private boolean polledPlayPressed;
-    private boolean reviewOpening;
     private boolean liveViewOpening;
-
-    private final Runnable playbackKeyMonitor = new Runnable() {
-        public void run() {
-            if (!resumed || isFinishing()) return;
-            boolean pressed = isScalarKeyPressed(ScalarInput.ISV_KEY_PLAY)
-                    || isScalarKeyPressed(ScalarInput.ISV_KEY_IR_PLAY)
-                    || isScalarKeyPressed(ScalarInput.ISV_KEY_PREVIEW);
-            if (pressed && !polledPlayPressed && !reviewOpening) {
-                AppLog.write(MainActivity.this, "PLAY detected through ScalarInput key-status polling on main menu");
-                openPhotoReview();
-            }
-            polledPlayPressed = pressed;
-            handler.postDelayed(this, 80L);
-        }
-    };
-
-    private boolean isScalarKeyPressed(int scalarKey) {
-        try {
-            KeyStatus status = ScalarInput.getKeyStatus(scalarKey);
-            return status != null && status.valid == ScalarInput.VALID
-                    && status.status == ScalarInput.STATUS_ON;
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
 
     private final Runnable deleteLongPress = new Runnable() {
         public void run() {
@@ -108,7 +79,7 @@ public final class MainActivity extends Activity {
         String[] labels = new String[] {
                 "START LIVE VIEW", "AUTOMATIC EYE MAGNIFICATION", "MAGNIFICATION LEVEL",
                 "EYE SELECTION", "TRACKING SENSITIVITY", "EYE-LOSS HOLD TIME",
-                "PHOTO REVIEW", "EXIT"
+                "EXIT APP"
         };
         for (int i = 0; i < labels.length; i++) {
             TextView row = new TextView(this);
@@ -125,7 +96,7 @@ public final class MainActivity extends Activity {
         footer = new TextView(this);
         footer.setTextColor(Color.LTGRAY);
         footer.setTextSize(13);
-        footer.setText("UP/DOWN or SCROLL WHEEL: select   LEFT/RIGHT: change   ENTER: open\nS1/S2: Live View   DELETE: exit   LONG-PRESS DELETE: diagnostics");
+        footer.setText("UP/DOWN or SCROLL WHEEL: select   LEFT/RIGHT: change   ENTER: open\nS1/S2: Live View   DELETE twice: exit   LONG-PRESS DELETE: diagnostics");
         root.addView(footer, new LinearLayout.LayoutParams(-1, 45));
         setContentView(root);
     }
@@ -147,8 +118,7 @@ public final class MainActivity extends Activity {
                 case 3: label = "EYE SELECTION" + value; break;
                 case 4: label = "TRACKING SENSITIVITY" + value; break;
                 case 5: label = "EYE-LOSS HOLD TIME" + value; break;
-                case 6: label = "PHOTO REVIEW"; break;
-                default: label = "EXIT"; break;
+                default: label = "EXIT APP"; break;
             }
             rows[i].setText((i == selected ? "▶  " : "   ") + label);
             rows[i].setBackgroundColor(i == selected ? Color.rgb(35, 75, 110) : Color.BLACK);
@@ -204,10 +174,8 @@ public final class MainActivity extends Activity {
             startLiveView();
         } else if (selected >= 1 && selected <= 5) {
             changeSelected(1);
-        } else if (selected == 6) {
-            openPhotoReview();
         } else {
-            finish();
+            confirmExit();
         }
     }
 
@@ -223,21 +191,14 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void openPhotoReview() {
-        if (reviewOpening) return;
-        reviewOpening = true;
-        AppLog.write(this, "Opening EyeFocus photo review from main menu");
-        try {
-            startActivity(new Intent(this, ImageReviewActivity.class));
-        } catch (Throwable error) {
-            reviewOpening = false;
-            AppLog.write(this, "Could not open EyeFocus photo review from main menu: " + error);
-        }
-    }
-
-    private static int scan(KeyEvent event) {
-        int value = event.getScanCode();
-        return value == 0 ? event.getKeyCode() : value;
+    private void confirmExit() {
+        AppExit.resetDeleteSequence();
+        AppExit.confirmExit(this, new Runnable() {
+            public void run() {
+                AppLog.write(MainActivity.this, "Application exit confirmed from menu");
+                finish();
+            }
+        });
     }
 
     private boolean isKey(KeyEvent event, int scalarCode, int androidCode) {
@@ -248,13 +209,6 @@ public final class MainActivity extends Activity {
     private boolean isDelete(KeyEvent event) {
         return isKey(event, ScalarInput.ISV_KEY_DELETE, -1)
                 || isKey(event, ScalarInput.ISV_KEY_SK2, -1);
-    }
-
-    private boolean isPlay(KeyEvent event) {
-        return isKey(event, ScalarInput.ISV_KEY_PLAY, KeyEvent.KEYCODE_MEDIA_PLAY)
-                || isKey(event, ScalarInput.ISV_KEY_IR_PLAY, -1)
-                || isKey(event, ScalarInput.ISV_KEY_PREVIEW, -1)
-                || event.getKeyCode() == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE;
     }
 
     private boolean isShutterKey(KeyEvent event) {
@@ -280,34 +234,29 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        resumed = true;
-        reviewOpening = false;
+        if (AppExit.consumeExitWhenMainResumes()) {
+            AppLog.write(this, "Application exit confirmed from Live View");
+            finish();
+            return;
+        }
         liveViewOpening = false;
         // The long-press opens another Activity while Delete may still be held.
         handler.removeCallbacks(deleteLongPress);
         deleteIsDown = false;
         renderMenu();
-        polledPlayPressed = isPlaybackKeyPressed();
-        handler.removeCallbacks(playbackKeyMonitor);
-        handler.postDelayed(playbackKeyMonitor, 80L);
-    }
-
-    private boolean isPlaybackKeyPressed() {
-        return isScalarKeyPressed(ScalarInput.ISV_KEY_PLAY)
-                || isScalarKeyPressed(ScalarInput.ISV_KEY_IR_PLAY)
-                || isScalarKeyPressed(ScalarInput.ISV_KEY_PREVIEW);
     }
 
     @Override
     protected void onPause() {
-        resumed = false;
-        handler.removeCallbacks(playbackKeyMonitor);
         handler.removeCallbacks(deleteLongPress);
         super.onPause();
     }
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getAction() == KeyEvent.ACTION_DOWN && !isDelete(event)) {
+            AppExit.resetDeleteSequence();
+        }
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
             if (isDelete(event)
                     || isKey(event, ScalarInput.ISV_KEY_UP, KeyEvent.KEYCODE_DPAD_UP)
@@ -315,7 +264,6 @@ public final class MainActivity extends Activity {
                     || isKey(event, ScalarInput.ISV_KEY_LEFT, KeyEvent.KEYCODE_DPAD_LEFT)
                     || isKey(event, ScalarInput.ISV_KEY_RIGHT, KeyEvent.KEYCODE_DPAD_RIGHT)
                     || isKey(event, ScalarInput.ISV_KEY_ENTER, KeyEvent.KEYCODE_ENTER)
-                    || isPlay(event)
                     || isShutterKey(event)
                     || isDialClockwise(event)
                     || isDialCounterClockwise(event)
@@ -352,10 +300,6 @@ public final class MainActivity extends Activity {
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         if (isShutterKey(event)) {
             if (event.getRepeatCount() == 0) startLiveView();
-            return true;
-        }
-        if (isPlay(event)) {
-            if (event.getRepeatCount() == 0) openPhotoReview();
             return true;
         }
         if (isDialClockwise(event)) {
@@ -414,7 +358,13 @@ public final class MainActivity extends Activity {
             boolean wasLongPress = deleteLongPressed;
             deleteIsDown = false;
             deleteLongPressed = false;
-            if (!wasLongPress) finish();
+            if (wasLongPress) {
+                AppExit.resetDeleteSequence();
+            } else if (AppExit.registerDeletePress()) {
+                confirmExit();
+            } else if (footer != null) {
+                footer.setText("Press DELETE again within one second to exit");
+            }
             return true;
         }
         return super.onKeyUp(keyCode, event);
