@@ -8,8 +8,8 @@ android {
         applicationId "com.muzsielod.sonyeyefocus"
         minSdkVersion 10
         targetSdkVersion 10
-        versionCode 23
-        versionName "0.9.12-camera-min-shutter-limit"
+        versionCode 24
+        versionName "0.9.13-preview-footer-fit"
     }
 
     compileOptions {
