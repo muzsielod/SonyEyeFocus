@@ -159,7 +159,6 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private volatile Point rightEyePoint;
     private volatile Point leftEyeForSharpness;
     private volatile Point rightEyeForSharpness;
-    private volatile Point sharpnessEye;
     private final SharpnessMeter leftSharpness = new SharpnessMeter();
     private final SharpnessMeter rightSharpness = new SharpnessMeter();
     private long lastSharpnessSampleAt;
@@ -168,13 +167,11 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private String lastStatusMessage = "Opening Sony camera...";
 
     private long lastEyeSeenAt;
-    private long lastKeyTraceAt;
     private long lastEyeLogAt;
     private int lastEyeX = Integer.MIN_VALUE;
     private int lastEyeY = Integer.MIN_VALUE;
 
     private Point currentEye;
-    private Point smoothedEye;
 
     private final Runnable lossMonitor = new Runnable() {
         public void run() {
@@ -187,11 +184,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 rightEyePoint = null;
                 leftEyeForSharpness = null;
                 rightEyeForSharpness = null;
-                sharpnessEye = null;
                 leftSharpness.reset();
                 rightSharpness.reset();
-                smoothedEye = null;
-                lastEyeSeenAt = 0;
+                    lastEyeSeenAt = 0;
                 updateEyeOverlay();
                 updateStatus(lastStatusMessage);
             }
@@ -223,10 +218,10 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 Point left = leftEyeForSharpness;
                 Point right = rightEyeForSharpness;
                 if (left != null) {
-                    updateSharpnessMeter(leftSharpness, calculateSharpness(data, left, false), left, now, "left");
+                    updateSharpnessMeter(leftSharpness, calculateSharpness(data, left), left, now, "left");
                 }
                 if (right != null) {
-                    updateSharpnessMeter(rightSharpness, calculateSharpness(data, right, false), right, now, "right");
+                    updateSharpnessMeter(rightSharpness, calculateSharpness(data, right), right, now, "right");
                 }
             }
 
@@ -320,13 +315,11 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             currentEye = null;
             leftEyePoint = null;
             rightEyePoint = null;
-            smoothedEye = null;
             lastEyeSeenAt = 0L;
             lastEyeX = Integer.MIN_VALUE;
             lastEyeY = Integer.MIN_VALUE;
             leftEyeForSharpness = null;
             rightEyeForSharpness = null;
-            sharpnessEye = null;
             leftSharpness.reset();
             rightSharpness.reset();
             AppLog.write(this,
@@ -845,7 +838,6 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         }
 
         currentEye = new Point(eye.x, eye.y);
-        sharpnessEye = new Point(eye.x, eye.y);
         lastEyeSeenAt = SystemClock.uptimeMillis();
         updateEyeOverlay();
         if (Math.abs(eye.x - lastEyeX) > 80 || Math.abs(eye.y - lastEyeY) > 80
@@ -1227,7 +1219,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     }
 
     /** Android callback fallback; CameraSequence is preferred on bodies that omit this callback. */
-    private int calculateSharpness(byte[] frame, Point eye, boolean zoomed) {
+    private int calculateSharpness(byte[] frame, Point eye) {
         int width = previewWidth;
         int height = previewHeight;
         if (width < 32 || height < 32 || frame == null || eye == null) return -1;
@@ -1240,10 +1232,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         else return -1;
         if (frame.length < rowStride * height) return -1;
 
-        int centerX = zoomed ? width / 2
-                : (int) (((long) (eye.x + 1000) * width) / 2000L);
-        int centerY = zoomed ? height / 2
-                : (int) (((long) (eye.y + 1000) * height) / 2000L);
+        int centerX = (int) (((long) (eye.x + 1000) * width) / 2000L);
+        int centerY = (int) (((long) (eye.y + 1000) * height) / 2000L);
         centerX = EyeFocusSettings.clamp(centerX, 2, width - 3);
         centerY = EyeFocusSettings.clamp(centerY, 2, height - 3);
         int radiusX = Math.max(8, Math.min(18, width / 35));
@@ -1327,9 +1317,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     private void updateStatus(String message) {
         lastStatusMessage = message;
-        SharpnessMeter selected = selectedSharpnessMeter();
-        String focusText;
-        focusText = "L " + scoreText(leftSharpness) + "  R " + scoreText(rightSharpness);
+        String focusText = "L " + scoreText(leftSharpness) + "  R " + scoreText(rightSharpness);
         String holdText = eyeLossHoldSeconds == 0 ? "HOLD: UNTIL SHUTTER"
                 : "HOLD: " + eyeLossHoldSeconds + "s";
         String previewText = previewCallbackSeen ? "ANDROID PREVIEW"
