@@ -156,6 +156,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private volatile boolean previewSequenceFailed;
     private volatile boolean previewSequenceActive;
     private volatile boolean previewSequenceFrameSeen;
+    private boolean previewSequenceDisabledAfterCapture;
     private HandlerThread previewSequenceThread;
     private Handler previewSequenceHandler;
     private CameraSequence cameraSequence;
@@ -306,7 +307,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private final Runnable previewSequenceFallback = new Runnable() {
         public void run() {
             if (resumed && previewStarted && !previewCallbackSeen
-                    && !previewSequenceFrameSeen && !previewSequenceFailed) {
+                    && !previewSequenceFrameSeen && !previewSequenceFailed
+                    && !previewSequenceDisabledAfterCapture) {
                 AppLog.write(LiveViewActivity.this,
                         "Android PreviewCallback did not deliver a frame; trying Sony CameraSequence");
                 startSonyPreviewReader();
@@ -437,6 +439,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             previewCallbackSeen = false;
             previewSequenceFailed = false;
             previewSequenceFrameSeen = false;
+            previewSequenceDisabledAfterCapture = false;
             AppLog.write(this, "Camera opened. preview=" + previewWidth + "x" + previewHeight
                     + " format=" + previewFormatName() + " androidLumaCallback=" + previewLumaSupported
                     + " focusMode=" + parameters.getFocusMode()
@@ -551,9 +554,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 AppLog.write(this, "CameraEx face detection start failed: " + error);
             }
             handler.removeCallbacks(previewSequenceFallback);
-            if (previewLumaSupported) {
+            if (previewLumaSupported && !previewSequenceDisabledAfterCapture) {
                 handler.postDelayed(previewSequenceFallback, 1600L);
-            } else {
+            } else if (!previewSequenceDisabledAfterCapture) {
                 startSonyPreviewReader();
             }
             updateStatus(runtimeAutoEnabled
@@ -585,6 +588,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         }
 
         handler.removeCallbacks(previewSequenceFallback);
+        if (previewSequenceDisabledAfterCapture) {
+            return;
+        }
         if (previewLumaSupported) {
             handler.postDelayed(previewSequenceFallback, 1600L);
         } else {
@@ -602,15 +608,6 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         }
     }
 
-    private void clearCaptureStatusListener() {
-        if (cameraEx == null) return;
-        try {
-            cameraEx.setCaptureStatusListener(null);
-        } catch (Throwable error) {
-            AppLog.write(this, "Capture status listener cleanup failed: " + error);
-        }
-    }
-
     /**
      * Sony cameras may not invoke Android Camera.PreviewCallback at all.
      * CameraSequence is the Sony-specific pull-based preview path documented by
@@ -618,7 +615,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
      * and face tracking are not changed when the Android callback is available.
      */
     private void startSonyPreviewReader() {
-        if (!resumed || !previewStarted || cameraEx == null
+        if (!resumed || !previewStarted || cameraEx == null || previewSequenceDisabledAfterCapture
                 || previewSequenceThread != null || previewSequenceFailed) return;
 
         final CameraEx source = cameraEx;
@@ -1158,6 +1155,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 ? "Capture zoom anchor: none; photo review will use image centre"
                 : "Capture zoom anchor saved from tracked eye: " + lastCaptureEye);
         handler.removeCallbacks(previewSequenceFallback);
+        previewSequenceDisabledAfterCapture = true;
+        AppLog.write(this,
+                "CameraSequence disabled after still capture to keep the preview pipeline clear");
         stopSonyPreviewReader();
         manualOverride = false;
         try {
@@ -1179,7 +1179,6 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 restartStarted[0] = true;
                 if (!resumed || normalCamera != captureCamera || captureCamera == null) {
                     capturing = false;
-                    clearCaptureStatusListener();
                     return;
                 }
                 try {
@@ -1198,7 +1197,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     if (shutterSequenceActive) faceDetectionStarted = false;
                     AppLog.write(LiveViewActivity.this, shutterSequenceActive
                             ? "Preview restarted in shutter-sequence mode; eye tracking remains disabled"
-                            : "Preview and face detection restarted after CameraEx capture");
+                            : "Preview and face detection restarted after JPEG callback");
                     updateStatus(shutterSequenceActive
                             ? "Full frame locked - press shutter again or hold for continuous shots"
                             : "Capture complete - live view resumed");
@@ -1208,7 +1207,6 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     updateStatus("Preview restart failed - exit and reopen");
                 } finally {
                     capturing = false;
-                    clearCaptureStatusListener();
                     resumePreviewTracking();
                     if (captureSucceeded[0] && (queuedShutterPresses > 0 || shutterHeld)) {
                         scheduleNextShutterCapture();
@@ -1220,7 +1218,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             public void run() {
                 if (captureId != captureRequestSequence || !capturing || restartStarted[0]) return;
                 AppLog.write(LiveViewActivity.this,
-                        "CameraEx capture completion timeout after 8000ms; stopping shutter sequence and attempting preview recovery");
+                        "JPEG callback timeout after 8000ms; stopping shutter sequence and attempting preview recovery");
                 shutterHeld = false;
                 shutterSequenceActive = false;
                 queuedShutterPresses = 0;
@@ -1234,40 +1232,31 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                         || cameraEx == null || normalCamera != captureCamera) return;
                 try {
                     captureCamera.setPreviewCallback(null);
-                    cameraEx.setCaptureStatusListener(new CameraEx.OnCaptureStatusListener() {
-                        public void onStart(final int reason, CameraEx source) {
-                            if (source != cameraEx || captureId != captureRequestSequence) return;
-                            AppLog.write(LiveViewActivity.this,
-                                    "CameraEx still capture started; reason=" + reason);
-                        }
-
-                        public void onEnd(final int reason, final int extra, CameraEx source) {
-                            if (source != cameraEx || captureId != captureRequestSequence) return;
+                    AppLog.write(LiveViewActivity.this,
+                            "Physical shutter pressed: calling Camera.takePicture with JPEG completion callback");
+                    captureCamera.takePicture(null, null, new Camera.PictureCallback() {
+                        public void onPictureTaken(final byte[] data, Camera camera) {
+                            if (captureId != captureRequestSequence) return;
                             handler.post(new Runnable() {
                                 public void run() {
                                     if (captureId != captureRequestSequence || !capturing
                                             || restartStarted[0]) return;
-                                    captureSucceeded[0] = reason
-                                            == CameraEx.OnCaptureStatusListener.REASON_NORMAL;
+                                    captureSucceeded[0] = true;
                                     AppLog.write(LiveViewActivity.this,
-                                            "CameraEx still capture ended; reason=" + reason
-                                            + " extra=" + extra);
+                                            "JPEG callback received; bytes="
+                                            + (data == null ? 0 : data.length));
                                     handler.removeCallbacks(captureTimeout);
                                     handler.postDelayed(restartPreview, 1000L);
                                 }
                             });
                         }
                     });
-                    AppLog.write(LiveViewActivity.this,
-                            "Physical shutter pressed: calling CameraEx.burstableTakePicture");
-                    cameraEx.burstableTakePicture();
                     previewStarted = false;
                     handler.postDelayed(captureTimeout, 8000L);
                 } catch (Throwable error) {
                     handler.removeCallbacks(captureTimeout);
                     restartStarted[0] = true;
                     capturing = false;
-                    clearCaptureStatusListener();
                     AppLog.writeException(LiveViewActivity.this, "Capture request failed", error);
                     shutterHeld = false;
                     shutterSequenceActive = false;
@@ -1407,7 +1396,6 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         pendingCaptureAfterMagnificationStop = null;
         stopSonyPreviewReader();
         if (cameraEx != null) {
-            clearCaptureStatusListener();
             if (autoPictureReviewControl != null) {
                 if (cameraPictureReviewTimeSaved) {
                     try {
@@ -1442,6 +1430,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         cameraPictureReviewTimeSaved = false;
         previewStarted = false;
         faceDetectionStarted = false;
+        previewSequenceDisabledAfterCapture = false;
         magnified = false;
         capturing = false;
         currentEye = null;
