@@ -8,6 +8,7 @@ import android.graphics.Matrix;
 import android.os.Bundle;
 import android.os.Handler;
 import android.view.Gravity;
+import android.widget.FrameLayout;
 import android.view.KeyEvent;
 import android.view.Window;
 import android.view.WindowManager;
@@ -64,21 +65,28 @@ public final class PhotoViewerActivity extends Activity {
                 WindowManager.LayoutParams.FLAG_FULLSCREEN);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
+        FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(0xff000000);
 
         imageView = new ImageView(this);
         imageView.setBackgroundColor(0xff000000);
         imageView.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        root.addView(imageView, new LinearLayout.LayoutParams(-1, 0, 1));
+        root.addView(imageView, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
 
+        // Photo-review information belongs on the photo preview, not on Live View.
+        // Keep it in the lower-right image area, clear of the display edge.
         statusView = new TextView(this);
         statusView.setTextColor(0xffffffff);
-        statusView.setTextSize(15);
-        statusView.setGravity(Gravity.CENTER);
-        statusView.setText("Loading latest photo preview...");
-        root.addView(statusView, new LinearLayout.LayoutParams(-1, 44));
+        statusView.setTextSize(12);
+        statusView.setBackgroundColor(0xB8000000);
+        statusView.setPadding(dp(8), dp(6), dp(8), dp(6));
+        statusView.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
+        statusView.setMaxLines(4);
+        statusView.setText("LOADING PHOTO PREVIEW...");
+        FrameLayout.LayoutParams status = new FrameLayout.LayoutParams(dp(248), -2,
+                Gravity.BOTTOM | Gravity.RIGHT);
+        status.setMargins(0, 0, dp(8), dp(24));
+        root.addView(statusView, status);
         setContentView(root);
 
         loadLatestPhoto();
@@ -137,20 +145,24 @@ public final class PhotoViewerActivity extends Activity {
                             return;
                         }
                         if (loadedPreview == null) {
-                            statusView.setText(loadedMessage == null
-                                    ? "Photo preview unavailable"
-                                    : loadedMessage + "  |  HALF-PRESS SHUTTER / PLAY / ENTER / DELETE: return");
+                            statusView.setText("PHOTO PREVIEW UNAVAILABLE\\n"
+                                    + (loadedMessage == null ? "No photo available" : loadedMessage)
+                                    + "\\nS1 / PLAY / ENTER / DELETE: BACK");
                             return;
                         }
                         previewBitmap = loadedPreview;
                         imageView.setImageBitmap(previewBitmap);
-                        statusView.setText("Latest photo preview"
-                                + (loadedName == null ? "" : "  |  " + loadedName)
-                                + "  |  HALF-PRESS SHUTTER / PLAY / ENTER / DELETE: return");
+                        statusView.setText("PHOTO PREVIEW"
+                                + (loadedName == null ? "" : "\\n" + loadedName)
+                                + "\\nS1 / PLAY / ENTER / DELETE: BACK");
                     }
                 });
             }
         }, "EyeFocusPhotoPreview").start();
+    }
+
+    private int dp(float value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
     private boolean isScalarKeyPressed(int scalarKey) {
