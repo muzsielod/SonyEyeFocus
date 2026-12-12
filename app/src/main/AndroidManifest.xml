@@ -33,13 +33,15 @@
             android:label="EyeFocus Live View" />
 
         <activity
+            android:name=".PhotoViewerActivity"
+            android:configChanges="orientation|keyboardHidden"
+            android:screenOrientation="landscape"
+            android:label="EyeFocus Photo" />
+
+        <activity
             android:name=".DiagnosticActivity"
             android:configChanges="orientation|keyboardHidden"
             android:screenOrientation="landscape"
             android:label="EyeFocus Diagnostics" />
-
-        <service
-            android:name=".PlaybackReturnService"
-            android:exported="false" />
     </application>
 </manifest>

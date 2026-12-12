@@ -21,7 +21,7 @@ public final class MainActivity extends Activity {
     private static final long DELETE_LONG_PRESS_MS = 850L;
 
     private final Handler handler = new Handler();
-    private final TextView[] rows = new TextView[7];
+    private final TextView[] rows = new TextView[8];
     private LinearLayout menu;
     private ScrollView menuScroll;
     private TextView footer;
@@ -29,6 +29,7 @@ public final class MainActivity extends Activity {
     private boolean deleteLongPressed;
     private boolean deleteIsDown;
     private boolean liveViewOpening;
+    private boolean photoViewerOpening;
 
     private final Runnable deleteLongPress = new Runnable() {
         public void run() {
@@ -79,7 +80,7 @@ public final class MainActivity extends Activity {
         String[] labels = new String[] {
                 "START LIVE VIEW", "AUTOMATIC EYE MAGNIFICATION", "MAGNIFICATION LEVEL",
                 "EYE SELECTION", "TRACKING SENSITIVITY", "EYE-LOSS HOLD TIME",
-                "EXIT APP"
+                "VIEW LAST PHOTO", "EXIT APP"
         };
         for (int i = 0; i < labels.length; i++) {
             TextView row = new TextView(this);
@@ -96,7 +97,7 @@ public final class MainActivity extends Activity {
         footer = new TextView(this);
         footer.setTextColor(Color.LTGRAY);
         footer.setTextSize(13);
-        footer.setText("UP/DOWN or SCROLL WHEEL: select   LEFT/RIGHT: change   ENTER: open\nS1/S2: Live View   DELETE twice: exit   LONG-PRESS DELETE: diagnostics");
+        footer.setText("UP/DOWN or SCROLL WHEEL: select   LEFT/RIGHT: change   ENTER: open\nS1/S2: Live View   PLAY: view last photo   DELETE twice: exit");
         root.addView(footer, new LinearLayout.LayoutParams(-1, 45));
         setContentView(root);
     }
@@ -118,6 +119,7 @@ public final class MainActivity extends Activity {
                 case 3: label = "EYE SELECTION" + value; break;
                 case 4: label = "TRACKING SENSITIVITY" + value; break;
                 case 5: label = "EYE-LOSS HOLD TIME" + value; break;
+                case 6: label = "VIEW LAST PHOTO"; break;
                 default: label = "EXIT APP"; break;
             }
             rows[i].setText((i == selected ? "▶  " : "   ") + label);
@@ -174,6 +176,8 @@ public final class MainActivity extends Activity {
             startLiveView();
         } else if (selected >= 1 && selected <= 5) {
             changeSelected(1);
+        } else if (selected == 6) {
+            openPhotoViewer(true);
         } else {
             confirmExit();
         }
@@ -196,10 +200,29 @@ public final class MainActivity extends Activity {
         AppExit.confirmExit(this, new Runnable() {
             public void run() {
                 AppLog.write(MainActivity.this, "Application exit confirmed from menu");
-                PlaybackReturnService.stopForExplicitExit(MainActivity.this);
                 finish();
             }
         });
+    }
+
+    private void openPhotoViewer(boolean returnToLiveView) {
+        if (photoViewerOpening) return;
+        photoViewerOpening = true;
+        Intent intent = new Intent(this, PhotoViewerActivity.class);
+        intent.putExtra(PhotoViewerActivity.EXTRA_RETURN_TO_LIVE_VIEW, returnToLiveView);
+        try {
+            startActivity(intent);
+        } catch (Throwable error) {
+            photoViewerOpening = false;
+            AppLog.writeException(this, "Could not open last-photo viewer", error);
+        }
+    }
+
+    private boolean isPlaybackKey(KeyEvent event) {
+        return isKey(event, ScalarInput.ISV_KEY_PLAY, KeyEvent.KEYCODE_MEDIA_PLAY)
+                || isKey(event, ScalarInput.ISV_KEY_IR_PLAY, -1)
+                || isKey(event, ScalarInput.ISV_KEY_PREVIEW, -1)
+                || event.getKeyCode() == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE;
     }
 
     private boolean isKey(KeyEvent event, int scalarCode, int androidCode) {
@@ -237,31 +260,19 @@ public final class MainActivity extends Activity {
         super.onResume();
         if (AppExit.consumeExitWhenMainResumes()) {
             AppLog.write(this, "Application exit confirmed from Live View");
-            PlaybackReturnService.stopForExplicitExit(this);
             finish();
             return;
         }
-        boolean returnToLiveView = PlaybackReturnService.consumeReturnToLiveView();
-        PlaybackReturnService.setActivityResumed(this, false);
-        try {
-            PlaybackReturnService.start(this);
-        } catch (Throwable error) {
-            AppLog.writeException(this, "Could not start playback return service", error);
-        }
         liveViewOpening = false;
+        photoViewerOpening = false;
         // The long-press opens another Activity while Delete may still be held.
         handler.removeCallbacks(deleteLongPress);
         deleteIsDown = false;
-        if (returnToLiveView) {
-            startLiveView();
-            return;
-        }
         renderMenu();
     }
 
     @Override
     protected void onPause() {
-        PlaybackReturnService.setActivityPaused();
         handler.removeCallbacks(deleteLongPress);
         super.onPause();
     }
@@ -273,6 +284,7 @@ public final class MainActivity extends Activity {
         }
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
             if (isDelete(event)
+                    || isPlaybackKey(event)
                     || isKey(event, ScalarInput.ISV_KEY_UP, KeyEvent.KEYCODE_DPAD_UP)
                     || isKey(event, ScalarInput.ISV_KEY_DOWN, KeyEvent.KEYCODE_DPAD_DOWN)
                     || isKey(event, ScalarInput.ISV_KEY_LEFT, KeyEvent.KEYCODE_DPAD_LEFT)
@@ -312,6 +324,10 @@ public final class MainActivity extends Activity {
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (isPlaybackKey(event)) {
+            if (event.getRepeatCount() == 0) openPhotoViewer(true);
+            return true;
+        }
         if (isShutterKey(event)) {
             if (event.getRepeatCount() == 0) startLiveView();
             return true;

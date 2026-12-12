@@ -1,6 +1,7 @@
 package com.muzsielod.sonyeyefocus;
 
 import android.app.Activity;
+import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
@@ -129,6 +130,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private boolean exitConfirmationShowing;
     private boolean exitConfirmed;
     private boolean deletePressed;
+    private boolean enterPressed;
+    private boolean enterLongPressed;
+    private boolean photoViewerOpening;
     private volatile int captureRequestSequence;
     private int queuedShutterPresses;
     private Runnable nextShutterCapture;
@@ -374,7 +378,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     protected void onResume() {
         super.onResume();
         resumed = true;
-        PlaybackReturnService.setActivityResumed(this, true);
+        photoViewerOpening = false;
         cameraMenuOpen = false;
         if (eyeOverlay != null) eyeOverlay.setVisibility(View.VISIBLE);
         if (statusView != null) statusView.setVisibility(View.VISIBLE);
@@ -391,9 +395,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     @Override
     protected void onPause() {
         resumed = false;
-        PlaybackReturnService.setActivityPaused();
         handler.removeCallbacks(lossMonitor);
         handler.removeCallbacks(captureKeyMonitor);
+        handler.removeCallbacks(enterLongPress);
         releaseCamera();
         super.onPause();
     }
@@ -403,13 +407,11 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         super.onWindowFocusChanged(hasWindowFocus);
         if (!resumed || cameraMenuOpen || exitConfirmationShowing || exitConfirmed) return;
         if (!hasWindowFocus) {
-            PlaybackReturnService.setActivityPaused();
             if (cameraEx != null) {
-                AppLog.write(this, "Live View lost window focus; releasing CameraEx for native playback");
+                AppLog.write(this, "Live View lost window focus; releasing CameraEx before photo viewing");
                 releaseCamera();
             }
         } else {
-            PlaybackReturnService.setActivityResumed(this, true);
             if (cameraEx == null && surfaceHolder != null
                 && surfaceHolder.getSurface() != null && surfaceHolder.getSurface().isValid()) {
                 AppLog.write(this, "Live View regained window focus; reopening CameraEx");
@@ -1642,7 +1644,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 : (previewSequenceFailed ? "PREVIEW DATA UNAVAILABLE" : "WAITING FOR PREVIEW DATA"));
         final String controls = shutterSequenceActive
                 ? "SHUTTER: tap for photo  |  HOLD: continuous  |  RELEASE: stop"
-                : "FN: AUTO  ENTER: manual/resume  ARROWS: move  SHUTTER: capture";
+                : "FN: AUTO  ENTER: manual/resume  HOLD ENTER: view photo  SHUTTER: capture";
         final String text = message + "\n" + focusText + "  " + holdText
                 + "  |  " + previewText + "\n" + controls;
         if (statusView != null) statusView.setText(text);
@@ -1657,6 +1659,30 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 || (androidCode >= 0 && event.getKeyCode() == androidCode);
     }
 
+    private boolean isPlaybackKey(KeyEvent event) {
+        return isKey(event, ScalarInput.ISV_KEY_PLAY, KeyEvent.KEYCODE_MEDIA_PLAY)
+                || isKey(event, ScalarInput.ISV_KEY_IR_PLAY, -1)
+                || isKey(event, ScalarInput.ISV_KEY_PREVIEW, -1)
+                || event.getKeyCode() == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE;
+    }
+
+    private boolean isEnter(KeyEvent event) {
+        return isKey(event, ScalarInput.ISV_KEY_ENTER, KeyEvent.KEYCODE_ENTER)
+                || event.getKeyCode() == KeyEvent.KEYCODE_DPAD_CENTER;
+    }
+
+    private void openPhotoViewer() {
+        if (photoViewerOpening || cameraMenuOpen || capturing) return;
+        photoViewerOpening = true;
+        AppLog.write(this, "Opening lightweight last-photo viewer from Live View");
+        try {
+            startActivity(new Intent(this, PhotoViewerActivity.class));
+        } catch (Throwable error) {
+            photoViewerOpening = false;
+            AppLog.writeException(this, "Could not open last-photo viewer", error);
+        }
+    }
+
     private final Runnable captureKeyMonitor = new Runnable() {
         public void run() {
             if (!resumed || isFinishing()) return;
@@ -1669,12 +1695,19 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         }
     };
 
+    private final Runnable enterLongPress = new Runnable() {
+        public void run() {
+            if (!enterPressed || !resumed || cameraMenuOpen || isFinishing()) return;
+            enterLongPressed = true;
+            openPhotoViewer();
+        }
+    };
+
     private void confirmExitFromLiveView() {
         exitConfirmationShowing = true;
         AppExit.confirmExit(this, new Runnable() {
             public void run() {
                 exitConfirmed = true;
-                PlaybackReturnService.stopForExplicitExit(LiveViewActivity.this);
                 AppExit.requestExitWhenMainResumes();
                 finish();
             }
@@ -1705,6 +1738,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     || isKey(event, ScalarInput.ISV_KEY_S1_1, -1)
                     || isKey(event, ScalarInput.ISV_KEY_S1_2, -1)
                     || isKey(event, ScalarInput.ISV_KEY_S2, KeyEvent.KEYCODE_CAMERA)
+                    || isPlaybackKey(event)
                     || isKey(event, ScalarInput.ISV_KEY_FN, -1)
                     || isKey(event, ScalarInput.ISV_KEY_ENTER, KeyEvent.KEYCODE_ENTER)
                     || isKey(event, ScalarInput.ISV_KEY_LEFT, KeyEvent.KEYCODE_DPAD_LEFT)
@@ -1732,6 +1766,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             AppLog.write(this, "Shutter released; continuous capture will stop after the current frame");
             resumePreviewTracking();
             return true;
+        } else if (event.getAction() == KeyEvent.ACTION_UP && isEnter(event)) {
+            if (cameraMenuOpen) return super.dispatchKeyEvent(event);
+            return onKeyUp(event.getKeyCode(), event);
         }
         return super.dispatchKeyEvent(event);
     }
@@ -1760,6 +1797,10 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             return super.onKeyDown(keyCode, event);
         }
         if (cameraMenuOpen) return super.onKeyDown(keyCode, event);
+        if (isPlaybackKey(event)) {
+            if (event.getRepeatCount() == 0) openPhotoViewer();
+            return true;
+        }
         if (isKey(event, ScalarInput.ISV_KEY_DELETE, -1)
                 || isKey(event, ScalarInput.ISV_KEY_SK2, -1)) {
             if (event.getRepeatCount() == 0) deletePressed = true;
@@ -1784,9 +1825,13 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             if (event.getRepeatCount() == 0) toggleAuto();
             return true;
         }
-        if (isKey(event, ScalarInput.ISV_KEY_ENTER, KeyEvent.KEYCODE_ENTER)
-                || keyCode == KeyEvent.KEYCODE_DPAD_CENTER) {
-            if (event.getRepeatCount() == 0) toggleEnterAction();
+        if (isEnter(event)) {
+            if (event.getRepeatCount() == 0) {
+                enterPressed = true;
+                enterLongPressed = false;
+                handler.removeCallbacks(enterLongPress);
+                handler.postDelayed(enterLongPress, 700L);
+            }
             return true;
         }
         if (isKey(event, ScalarInput.ISV_KEY_LEFT, KeyEvent.KEYCODE_DPAD_LEFT)) {
@@ -1810,6 +1855,15 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     @Override
     public boolean onKeyUp(int keyCode, KeyEvent event) {
+        if (isEnter(event)) {
+            if (enterPressed) {
+                enterPressed = false;
+                handler.removeCallbacks(enterLongPress);
+                if (!enterLongPressed) toggleEnterAction();
+                enterLongPressed = false;
+            }
+            return true;
+        }
         if (isKey(event, ScalarInput.ISV_KEY_DELETE, -1)
                 || isKey(event, ScalarInput.ISV_KEY_SK2, -1)) {
             if (deletePressed) {

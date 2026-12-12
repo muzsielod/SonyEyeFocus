@@ -46,6 +46,7 @@ The GitHub Actions workflow uses a dedicated clean SDK directory containing only
 - ENTER: open Live View / activate selected item
 - Select EXIT APP and confirm to exit; alternatively, press DELETE twice within one second
 - **Long-press DELETE: open the built-in diagnostic screen**
+- VIEW LAST PHOTO: open the camera-generated preview; return to Live View
 - Magnification options: 2.0x, 4.0x, 5.9x and MAX (highest ratio reported by the camera)
 - Eye-loss hold: 4 seconds (default), 3 seconds, 5 seconds, or Unlimited (keep the last magnified position until shutter)
 
@@ -53,12 +54,15 @@ The GitHub Actions workflow uses a dedicated clean SDK directory containing only
 
 - FN: temporarily toggle automatic eye magnification
 - ENTER: resume automatic eye tracking, or enter manual magnifier mode
+- Long-press ENTER or press PLAY (if delivered to the app): view the latest photo; return to Live View
 - Direction keys: manually move the magnification window
 - Half-press shutter: deliberately ignored; EyeFocus does not autofocus
 - Full shutter: return to the full frame and request a normal camera capture
 - DELETE: return to the menu; a second DELETE within one second opens the exit confirmation
 
-Pet-eye mode uses a conservative local paired-dark-pupil / brighter-surround heuristic on the Sony JPEG preview stream. It is experimental and may miss animals, poses or difficult lighting; it is not a trained animal detector. HUMAN uses Sony FaceInfo landmarks; AUTO prefers human landmarks and falls back to the pet heuristic after human tracking is absent. The overlay uses equally sized compact markers for both eyes and is hidden completely while magnification is active. The numeric sharpness scores and eye labels are not displayed; marker colour alone indicates the local sharpness estimate (green = near the best recent score, amber = detected/tracking, purple = secondary eye, cyan = manual selection). This is not Sony AF-lock confirmation. The app explicitly opens CameraEx with preview enabled and the camera's current settings inherited. The physical MENU key is passed through to the camera firmware; while the native menu is open, EyeFocus temporarily passes directional/navigation keys through as well. PLAY is passed through to Sony's native playback rather than opening an in-app photo viewer. The configurable eye-loss hold now defaults to 4 seconds; 3 seconds, 5 seconds, and Unlimited remain available.
+Pet-eye mode uses a conservative local paired-dark-pupil / brighter-surround heuristic on the Sony JPEG preview stream. It is experimental and may miss animals, poses or difficult lighting; it is not a trained animal detector. HUMAN uses Sony FaceInfo landmarks; AUTO prefers human landmarks and falls back to the pet heuristic after human tracking is absent. The overlay uses equally sized compact markers for both eyes and is hidden completely while magnification is active. The numeric sharpness scores and eye labels are not displayed; marker colour alone indicates the local sharpness estimate (green = near the best recent score, amber = detected/tracking, purple = secondary eye, cyan = manual selection). This is not Sony AF-lock confirmation. The app explicitly opens CameraEx with preview enabled and the camera's current settings inherited. The physical MENU key is passed through to the camera firmware; while the native menu is open, EyeFocus temporarily passes directional/navigation keys through as well. The configurable eye-loss hold now defaults to 4 seconds; 3 seconds, 5 seconds, and Unlimited remain available.
+
+The photo viewer displays the camera-generated screen-nail rather than decoding the full-resolution JPEG. It is intended for quick confirmation, not detailed focus inspection; playback controls and image zoom are not provided. The viewer returns to the underlying Live View, which reacquires CameraEx and restarts eye tracking. PLAY key delivery varies by firmware; use long-press ENTER in Live View or VIEW LAST PHOTO in the menu if PLAY is handled by the camera firmware.
 
 The diagnostic screen opens the native camera preview, reports supported face-detection modes and native magnification levels, logs face/eye coordinates, and lets ENTER test the camera's native magnifier. Logs are written to `/SonyEyeFocus/diagnostics.txt` on the memory card when external storage is available.
 
@@ -75,8 +79,6 @@ The Sony APIs are present in OpenMemories Framework stubs, but their behavior mu
 The diagnostic screen is part of the application. No separate diagnostic APK is required.
 
 
-## Native playback and return to EyeFocus
+## Photo viewing and return to EyeFocus
 
-The PLAY key is left to Sony's native firmware playback. When EyeFocus loses its Activity focus, it releases CameraEx and restarts it when Android resumes the Activity. A foreground service with an ongoing notification polls Sony's `ScalarInput.getKeyStatus()` for PLAY, PREVIEW, and shutter keys; a new press asks Android to bring EyeFocus back, restoring Live View if that was the last active screen. The service is normally stopped after the user confirms EXIT APP or the double-DELETE shortcut.
-
-Background key polling depends on Sony firmware exposing `ScalarInput` statuses to a background service, which is not guaranteed by the public stubs and must be tested on the ILCE-7. Android or Sony firmware may still stop the service or block a background Activity launch. If PLAY or shutter does not return to EyeFocus on the camera, reopen it from the PlayMemories camera-app launcher. `android:alwaysRetainTaskState` preserves the app task where Android permits, but cannot override firmware that terminates the task.
+The app's viewer uses the latest image's Sony Avindex screen-nail for a fast, screen-sized preview. It does not enter Sony's native playback mode, decode the full-resolution photo, or provide zoom and native playback controls. Returning from the viewer resumes the existing Live View Activity, which releases and reacquires CameraEx through its normal lifecycle. PLAY opens the viewer only if the firmware delivers that key to the app; long-press ENTER in Live View and VIEW LAST PHOTO in the menu are the in-app alternatives. Verify key routing and camera reacquisition on the target ILCE-7 firmware.

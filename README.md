@@ -16,7 +16,7 @@ The initial prototype is developed on the `prototype/native-eye-assist` branch. 
 - Sony `CameraEx` human face-detection listener and `FaceInfo.leftEye/rightEye` tracking (no software pet/automatic detection mode).
 - Sony preview magnification API.
 - Equal-sized, score-free eye markers that disappear while zoomed.
-- Native MENU passthrough and Sony firmware PLAY playback, with a background return monitor for PLAY and shutter keys.
+- Native MENU passthrough and a lightweight in-app viewer for the camera's latest generated photo preview.
 - Configurable automatic/manual eye selection, magnification and tracking sensitivity.
 - In-app diagnostics opened by **long-pressing Delete while on the main menu**.
 
