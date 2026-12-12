@@ -379,11 +379,16 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
         statusView = new TextView(this);
         statusView.setTextColor(Color.WHITE);
-        statusView.setTextSize(15);
+        statusView.setTextSize(13);
         statusView.setBackgroundColor(0xB8000000);
-        statusView.setPadding(12, 8, 12, 8);
+        statusView.setPadding(dp(10), dp(5), dp(10), dp(5));
+        statusView.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
+        statusView.setMaxLines(3);
         statusView.setText("Opening Sony camera...");
+        // Keep the entire HUD clear of the display's bottom edge, where the final
+        // text row was being clipped on the camera's live-view screen.
         FrameLayout.LayoutParams hud = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
+        hud.setMargins(dp(6), 0, dp(6), dp(20));
         root.addView(statusView, hud);
 
         setContentView(root);
@@ -1610,22 +1615,26 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         return meter != null && meter.available ? String.valueOf((int) meter.score) : "--";
     }
 
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
     private void updateStatus(String message) {
         lastStatusMessage = message;
         String focusText = "L " + scoreText(leftSharpness) + "  R " + scoreText(rightSharpness);
-        String holdText = eyeLossHoldSeconds == 0 ? "HOLD: UNTIL SHUTTER"
-                : "HOLD: " + eyeLossHoldSeconds + "s";
-        holdText += "  |  MIN SS: " + EyeFocusSettings.minAutoIsoShutterLabel(
+        String holdText = eyeLossHoldSeconds == 0 ? "HOLD:SHUTTER"
+                : "HOLD:" + eyeLossHoldSeconds + "s";
+        holdText += "  MIN SS:" + EyeFocusSettings.minAutoIsoShutterLabel(
                 minimumShutterSpeedDenominator);
-        String previewText = previewCallbackSeen ? "ANDROID PREVIEW"
-                : (previewSequenceFrameSeen ? "SONY PREVIEW"
-                : (previewSequenceFailed ? "PREVIEW DATA UNAVAILABLE" : "WAITING FOR PREVIEW DATA"));
+        String previewText = previewCallbackSeen ? "PV:ANDROID"
+                : (previewSequenceFrameSeen ? "PV:SONY"
+                : (previewSequenceFailed ? "PV:N/A" : "PV:WAIT"));
         final String controls = shutterSequenceActive
-                ? "SHUTTER: photo  |  HOLD: continuous  |  RELEASE: stop"
+                ? "S2: PHOTO  |  HOLD: CONTINUOUS  |  RELEASE: STOP"
                 : (halfPressMagnificationEnabled
-                    ? "HALF-PRESS: magnify eye  |  PLAY: photo  |  SHUTTER: capture"
-                    : "PLAY: last photo  |  SHUTTER: capture  |  MENU: camera menu");
-        final String text = message + "\n" + focusText + "  " + holdText
+                    ? "S1: MAGNIFY  |  PLAY: PHOTO  |  S2: CAPTURE"
+                    : "PLAY: PHOTO  |  S2: CAPTURE  |  MENU: CAMERA");
+        final String text = message + "\n" + focusText + "  |  " + holdText
                 + "  |  " + previewText + "\n" + controls;
         if (statusView != null) statusView.setText(text);
     }
