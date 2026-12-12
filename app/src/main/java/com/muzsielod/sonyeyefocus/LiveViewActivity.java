@@ -374,6 +374,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         super.onResume();
         resumed = true;
         cameraMenuOpen = false;
+        playbackKeyEventSeen = false;
         if (eyeOverlay != null) eyeOverlay.setVisibility(View.VISIBLE);
         if (statusView != null) statusView.setVisibility(View.VISIBLE);
         handler.removeCallbacks(lossMonitor);
@@ -391,6 +392,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     @Override
     protected void onPause() {
         resumed = false;
+        AppLog.write(this, "Live View pausing; playback KeyEvent received="
+                + playbackKeyEventSeen);
         handler.removeCallbacks(lossMonitor);
         handler.removeCallbacks(playbackKeyMonitor);
         polledPlayPressed = false;
@@ -1664,6 +1667,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private boolean reviewOpening;
     private boolean reviewPending;
     private boolean polledPlayPressed;
+    private boolean playbackKeyEventSeen;
 
     private final Runnable playbackKeyMonitor = new Runnable() {
         public void run() {
@@ -1756,6 +1760,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             lastEventKeyCode = event.getKeyCode();
             lastEventScanCode = event.getScanCode();
             if (isPlaybackEvent(event)) {
+                playbackKeyEventSeen = true;
                 if (event.getRepeatCount() == 0) openPhotoReview();
                 return true;
             }
@@ -1764,6 +1769,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     || isKey(event, ScalarInput.ISV_KEY_DELETE, -1)
                     || isKey(event, ScalarInput.ISV_KEY_SK2, -1)
                     || isKey(event, ScalarInput.ISV_KEY_S1_1, -1)
+                    || isKey(event, ScalarInput.ISV_KEY_S1_2, -1)
                     || isKey(event, ScalarInput.ISV_KEY_S2, KeyEvent.KEYCODE_CAMERA)
                     || isKey(event, ScalarInput.ISV_KEY_FN, -1)
                     || isKey(event, ScalarInput.ISV_KEY_ENTER, KeyEvent.KEYCODE_ENTER)
@@ -1774,6 +1780,10 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     || event.getKeyCode() == KeyEvent.KEYCODE_DPAD_CENTER) {
                 return onKeyDown(event.getKeyCode(), event);
             }
+        } else if (event.getAction() == KeyEvent.ACTION_UP
+                && (isKey(event, ScalarInput.ISV_KEY_S1_1, -1)
+                || isKey(event, ScalarInput.ISV_KEY_S1_2, -1))) {
+            return true;
         } else if (event.getAction() == KeyEvent.ACTION_UP
                 && isKey(event, ScalarInput.ISV_KEY_S2, KeyEvent.KEYCODE_CAMERA)) {
             shutterHeld = false;
@@ -1789,6 +1799,11 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         int code = scan(event);
+        if (isPlaybackEvent(event)) {
+            playbackKeyEventSeen = true;
+            if (event.getRepeatCount() == 0) openPhotoReview();
+            return true;
+        }
         if (isKey(event, ScalarInput.ISV_KEY_MENU, KeyEvent.KEYCODE_MENU)
                 || isKey(event, ScalarInput.ISV_KEY_SK1, -1)) {
             if (event.getRepeatCount() == 0) {
@@ -1816,7 +1831,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             if (event.getRepeatCount() == 0) finish();
             return true;
         }
-        if (isKey(event, ScalarInput.ISV_KEY_S1_1, -1)) {
+        if (isKey(event, ScalarInput.ISV_KEY_S1_1, -1)
+                || isKey(event, ScalarInput.ISV_KEY_S1_2, -1)) {
             // Do not invoke autofocus: EyeFocus is deliberately a manual-focus assistant.
             return true;
         }

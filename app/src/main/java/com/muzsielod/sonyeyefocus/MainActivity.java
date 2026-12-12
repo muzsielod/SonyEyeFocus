@@ -32,6 +32,7 @@ public final class MainActivity extends Activity {
     private boolean resumed;
     private boolean polledPlayPressed;
     private boolean reviewOpening;
+    private boolean liveViewOpening;
 
     private final Runnable playbackKeyMonitor = new Runnable() {
         public void run() {
@@ -124,7 +125,7 @@ public final class MainActivity extends Activity {
         footer = new TextView(this);
         footer.setTextColor(Color.LTGRAY);
         footer.setTextSize(13);
-        footer.setText("UP/DOWN or SCROLL WHEEL: select   LEFT/RIGHT: change   ENTER: open\nDELETE: exit   LONG-PRESS DELETE: diagnostics");
+        footer.setText("UP/DOWN or SCROLL WHEEL: select   LEFT/RIGHT: change   ENTER: open\nS1/S2: Live View   DELETE: exit   LONG-PRESS DELETE: diagnostics");
         root.addView(footer, new LinearLayout.LayoutParams(-1, 45));
         setContentView(root);
     }
@@ -211,8 +212,15 @@ public final class MainActivity extends Activity {
     }
 
     private void startLiveView() {
+        if (liveViewOpening) return;
+        liveViewOpening = true;
         AppLog.write(this, "Starting Live View from menu shutter/selection");
-        startActivity(new Intent(this, LiveViewActivity.class));
+        try {
+            startActivity(new Intent(this, LiveViewActivity.class));
+        } catch (Throwable error) {
+            liveViewOpening = false;
+            AppLog.write(this, "Could not open Live View from main menu: " + error);
+        }
     }
 
     private void openPhotoReview() {
@@ -249,6 +257,12 @@ public final class MainActivity extends Activity {
                 || event.getKeyCode() == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE;
     }
 
+    private boolean isShutterKey(KeyEvent event) {
+        return isKey(event, ScalarInput.ISV_KEY_S1_1, -1)
+                || isKey(event, ScalarInput.ISV_KEY_S1_2, -1)
+                || isKey(event, ScalarInput.ISV_KEY_S2, KeyEvent.KEYCODE_CAMERA);
+    }
+
     private boolean isDialClockwise(KeyEvent event) {
         return isKey(event, ScalarInput.ISV_DIAL_1_CLOCKWISE, -1)
                 || isKey(event, ScalarInput.ISV_DIAL_2_CLOCKWISE, -1)
@@ -268,6 +282,7 @@ public final class MainActivity extends Activity {
         super.onResume();
         resumed = true;
         reviewOpening = false;
+        liveViewOpening = false;
         // The long-press opens another Activity while Delete may still be held.
         handler.removeCallbacks(deleteLongPress);
         deleteIsDown = false;
@@ -301,13 +316,14 @@ public final class MainActivity extends Activity {
                     || isKey(event, ScalarInput.ISV_KEY_RIGHT, KeyEvent.KEYCODE_DPAD_RIGHT)
                     || isKey(event, ScalarInput.ISV_KEY_ENTER, KeyEvent.KEYCODE_ENTER)
                     || isPlay(event)
-                    || isKey(event, ScalarInput.ISV_KEY_S2, KeyEvent.KEYCODE_CAMERA)
+                    || isShutterKey(event)
                     || isDialClockwise(event)
                     || isDialCounterClockwise(event)
                     || event.getKeyCode() == KeyEvent.KEYCODE_DPAD_CENTER) {
                 return onKeyDown(event.getKeyCode(), event);
             }
-        } else if (event.getAction() == KeyEvent.ACTION_UP && isDelete(event)) {
+        } else if (event.getAction() == KeyEvent.ACTION_UP
+                && (isDelete(event) || isShutterKey(event))) {
             return onKeyUp(event.getKeyCode(), event);
         }
         return super.dispatchKeyEvent(event);
@@ -334,7 +350,7 @@ public final class MainActivity extends Activity {
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
-        if (isKey(event, ScalarInput.ISV_KEY_S2, KeyEvent.KEYCODE_CAMERA)) {
+        if (isShutterKey(event)) {
             if (event.getRepeatCount() == 0) startLiveView();
             return true;
         }
@@ -392,6 +408,7 @@ public final class MainActivity extends Activity {
 
     @Override
     public boolean onKeyUp(int keyCode, KeyEvent event) {
+        if (isShutterKey(event)) return true;
         if (isDelete(event)) {
             handler.removeCallbacks(deleteLongPress);
             boolean wasLongPress = deleteLongPressed;
