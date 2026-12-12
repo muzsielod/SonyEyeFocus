@@ -102,36 +102,40 @@ final class AppLog {
         File source = getFile(context);
         if (source == null || !source.exists()) return "diagnostic log is not available";
         FileOutputStream output = null;
+        FileInputStream input = null;
         try {
             if (!Environment.MEDIA_MOUNTED.equals(Environment.getExternalStorageState())) {
-                return "external storage is not mounted; log retained at " + source.getAbsolutePath();
+                return "shared external storage is not mounted; log retained at " + source.getAbsolutePath();
             }
-            File externalDirectory = context.getExternalFilesDir(DIRECTORY);
-            if (externalDirectory == null) {
-                return "external app storage is unavailable; log retained at " + source.getAbsolutePath();
+
+            // Match Darkroom_testing: write to a normal folder at the shared storage root.
+            // getExternalFilesDir() is unavailable on the older Android runtime used by the ILCE-7.
+            File externalRoot = Environment.getExternalStorageDirectory();
+            if (externalRoot == null) {
+                return "shared external storage is unavailable; log retained at " + source.getAbsolutePath();
             }
-            if (!externalDirectory.exists() && !externalDirectory.mkdirs() && !externalDirectory.exists()) {
-                return "cannot create export folder " + externalDirectory.getAbsolutePath()
+            File exportDirectory = new File(externalRoot, DIRECTORY);
+            if (!exportDirectory.exists() && !exportDirectory.mkdirs() && !exportDirectory.exists()) {
+                return "cannot create export folder " + exportDirectory.getAbsolutePath()
                         + "; log retained at " + source.getAbsolutePath();
             }
-            File copy = new File(externalDirectory,
+
+            File copy = new File(exportDirectory,
                     "diagnostics-export-" + System.currentTimeMillis() + ".txt");
+            input = new FileInputStream(source);
             output = new FileOutputStream(copy);
-            FileInputStream input = new FileInputStream(source);
-            try {
-                byte[] buffer = new byte[4096];
-                int read;
-                while ((read = input.read(buffer)) != -1) output.write(buffer, 0, read);
-            } finally {
-                input.close();
-            }
+            byte[] buffer = new byte[4096];
+            int read;
+            while ((read = input.read(buffer)) != -1) output.write(buffer, 0, read);
             output.flush();
+            output.getFD().sync();
             return copy.getAbsolutePath();
         } catch (Exception error) {
             Log.e(TAG, "Cannot export diagnostic log", error);
             return "export failed: " + error.toString()
                     + "; log retained at " + source.getAbsolutePath();
         } finally {
+            if (input != null) try { input.close(); } catch (Exception ignored) {}
             if (output != null) try { output.close(); } catch (Exception ignored) {}
         }
     }
