@@ -47,3 +47,10 @@ See [BUILDING.md](BUILDING.md) for the developer build and installation workflow
 ## License
 
 Original project-authored source code and materials are licensed under **GNU GPL-2.0-or-later**; see `LICENSE`. The OpenMemories Framework, Sony API stubs, and other third-party components remain subject to their own licenses and notices.
+
+
+## Magnification modes and capture safety
+
+- The **HALF-PRESS-ONLY MODE** setting is off by default. When off, detected eyes are automatically magnified and tracked as in the earlier EyeFocus behaviour. When on, the preview stays full-frame until the shutter is half-pressed; magnification then follows the selected eye and returns to full-frame on release.
+- The full shutter request first stops native preview magnification and waits for Sony's magnification-disabled callback before starting `CameraEx.burstableTakePicture`. A 900 ms fallback handles firmware builds that do not send the callback. This is separate from autofocus; EyeFocus remains a manual focus aid.
+- The Auto ISO minimum-shutter option remains available, but its camera-side effect has not yet been validated in this capture-recovery build.
