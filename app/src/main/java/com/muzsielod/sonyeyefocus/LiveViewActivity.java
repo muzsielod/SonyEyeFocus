@@ -126,6 +126,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private boolean shutterHeld;
     private int queuedShutterPresses;
     private Runnable nextShutterCapture;
+    private long nextCaptureAllowedAt;
+    private static final long SHUTTER_PREVIEW_SETTLE_MS = 1200L;
     private Runnable pendingCaptureAfterMagnificationStop;
     private Runnable magnificationStopTimeout;
     private Runnable previewSequenceRestart;
@@ -1115,6 +1117,13 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                             : (previewLumaSupported ? sharpnessPreviewCallback : null));
                     captureCamera.startPreview();
                     previewStarted = true;
+                    if (shutterSequenceActive) {
+                        nextCaptureAllowedAt = SystemClock.uptimeMillis()
+                                + SHUTTER_PREVIEW_SETTLE_MS;
+                        AppLog.write(LiveViewActivity.this,
+                                "Preview started; next shutter request blocked for "
+                                + SHUTTER_PREVIEW_SETTLE_MS + "ms to allow A7 preview pipeline to settle");
+                    }
                     if (!shutterSequenceActive) {
                         try {
                             cameraEx.startFaceDetection(5);
@@ -1207,6 +1216,13 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                                 : (previewLumaSupported ? sharpnessPreviewCallback : null));
                         captureCamera.startPreview();
                         previewStarted = true;
+                        if (shutterSequenceActive) {
+                            nextCaptureAllowedAt = SystemClock.uptimeMillis()
+                                    + SHUTTER_PREVIEW_SETTLE_MS;
+                            AppLog.write(LiveViewActivity.this,
+                                    "Preview recovery started; delaying next shutter request by "
+                                    + SHUTTER_PREVIEW_SETTLE_MS + "ms");
+                        }
                         if (!shutterSequenceActive) {
                             try {
                                 cameraEx.startFaceDetection(5);
@@ -1281,6 +1297,15 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 nextShutterCapture = null;
                 if (!resumed || !shutterSequenceActive || capturing || !previewStarted
                         || cameraEx == null || normalCamera == null) return;
+                long remaining = nextCaptureAllowedAt - SystemClock.uptimeMillis();
+                if (remaining > 0L) {
+                    AppLog.write(LiveViewActivity.this,
+                            "Deferring next shutter request; A7 preview still settling for "
+                            + remaining + "ms");
+                    nextShutterCapture = this;
+                    handler.postDelayed(this, remaining);
+                    return;
+                }
                 if (queuedShutterPresses > 0) {
                     queuedShutterPresses--;
                     AppLog.write(LiveViewActivity.this,
@@ -1293,17 +1318,23 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 }
             }
         };
-        // Let the A7's still-to-preview pipeline settle before the next still request.
-        handler.postDelayed(nextShutterCapture, 700L);
+        long remaining = nextCaptureAllowedAt - SystemClock.uptimeMillis();
+        long delay = Math.max(700L, remaining);
+        AppLog.write(this, "Next burst frame scheduled in " + delay
+                + "ms (minimum preview-ready interval=" + SHUTTER_PREVIEW_SETTLE_MS + "ms)");
+        handler.postDelayed(nextShutterCapture, delay);
     }
 
     private void requestShutterCapture() {
         shutterSequenceActive = true;
         manualOverride = true;
-        if (capturing || !previewStarted) {
+        long remaining = nextCaptureAllowedAt - SystemClock.uptimeMillis();
+        if (capturing || !previewStarted || remaining > 0L) {
             queuedShutterPresses++;
-            AppLog.write(this, "Shutter press queued while previous frame is completing; queued="
-                    + queuedShutterPresses);
+            AppLog.write(this, "Shutter press queued; capturing=" + capturing
+                    + " previewStarted=" + previewStarted + " previewSettleRemainingMs="
+                    + Math.max(0L, remaining) + " queued=" + queuedShutterPresses);
+            if (!capturing && previewStarted) scheduleNextShutterCapture();
             return;
         }
         capture();
@@ -1327,6 +1358,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         handler.removeCallbacks(previewSequenceFallback);
         if (nextShutterCapture != null) handler.removeCallbacks(nextShutterCapture);
         nextShutterCapture = null;
+        nextCaptureAllowedAt = 0L;
         shutterHeld = false;
         shutterSequenceActive = false;
         queuedShutterPresses = 0;
