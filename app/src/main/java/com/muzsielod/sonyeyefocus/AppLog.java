@@ -46,7 +46,8 @@ final class AppLog {
         Log.i(TAG, message);
         File file = getFile();
         if (file == null) {
-            Log.e(TAG, "Cannot resolve diagnostic log file");
+            Log.e(TAG, "Cannot resolve shared diagnostic log file; using private fallback");
+            writePrivateFallback(context, "SHARED LOG DIRECTORY UNAVAILABLE; original message: " + message);
             return;
         }
         FileOutputStream output = null;
