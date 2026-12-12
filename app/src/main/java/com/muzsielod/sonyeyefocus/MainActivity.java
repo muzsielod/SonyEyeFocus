@@ -219,7 +219,8 @@ public final class MainActivity extends Activity {
     }
 
     private boolean isPlaybackKey(KeyEvent event) {
-        return isKey(event, ScalarInput.ISV_KEY_PLAY, KeyEvent.KEYCODE_MEDIA_PLAY)
+        return event.getScanCode() == SonyAppInfo.SCAN_CODE_PLAYBACK
+                || isKey(event, ScalarInput.ISV_KEY_PLAY, KeyEvent.KEYCODE_MEDIA_PLAY)
                 || isKey(event, ScalarInput.ISV_KEY_IR_PLAY, -1)
                 || isKey(event, ScalarInput.ISV_KEY_PREVIEW, -1)
                 || event.getKeyCode() == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE;
@@ -263,6 +264,7 @@ public final class MainActivity extends Activity {
             finish();
             return;
         }
+        SonyAppInfo.notifyShooting(this);
         liveViewOpening = false;
         photoViewerOpening = false;
         // The long-press opens another Activity while Delete may still be held.
