@@ -139,6 +139,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private Pair<Integer, Integer> previousAutoMinShutterValue;
     private boolean previousAutoMinShutterSaved;
     private boolean autoMinShutterApplied;
+    private String autoMinShutterApplyStatus = "not applied";
 
     private boolean resumed;
     private boolean previewStarted;
@@ -518,9 +519,10 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     + " focusMode=" + parameters.getFocusMode()
                     + " eyeLossHold=" + EyeFocusSettings.eyeLossHoldLabel(eyeLossHoldSeconds));
 
-            applyMinimumShutterSpeed();
             setupMagnifier();
             setupFaceDetection(parameters);
+            // Apply this last: face-detection setup also writes Camera.Parameters.
+            applyMinimumShutterSpeed();
             startPreview();
         } catch (Throwable error) {
             AppLog.write(this, "Camera initialization failed: " + error);
@@ -564,19 +566,29 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         updateEyeOverlay();
     }
 
-    /** Apply Sony's native ISO Auto minimum-shutter-speed control when the body exposes it. */
+    /**
+     * Apply the Auto ISO minimum-shutter setting through an isolated Sony parameter update.
+     * Sony's own camera app uses createEmptyParameters() plus the isEmptyParameters marker
+     * for this setting; modifying the full current parameter bundle can be overwritten by
+     * unrelated camera setup writes.
+     */
     private void applyMinimumShutterSpeed() {
         if (normalCamera == null || cameraEx == null) return;
         try {
-            Camera.Parameters parameters = normalCamera.getParameters();
-            CameraEx.ParametersModifier modifier = cameraEx.createParametersModifier(parameters);
-            List supportedModes = modifier.getSupportedIsoAutoMinShutterSpeedModes();
-            List supportedValues = modifier.getSupportedIsoAutoMinShutterSpeedValues();
+            Camera.Parameters currentParameters = normalCamera.getParameters();
+            CameraEx.ParametersModifier currentModifier =
+                    cameraEx.createParametersModifier(currentParameters);
+            List supportedModes = currentModifier.getSupportedIsoAutoMinShutterSpeedModes();
+            List supportedValues = currentModifier.getSupportedIsoAutoMinShutterSpeedValues();
+            previousAutoMinShutterMode = currentModifier.getIsoAutoMinShutterSpeedMode();
+            previousAutoMinShutterValue = currentModifier.getIsoAutoMinShutterSpeedValue();
             AppLog.write(this, "ISO Auto minimum shutter support: modes=" + supportedModes
-                    + " values=" + supportedValues);
+                    + " values=" + supportedValues + " currentMode="
+                    + previousAutoMinShutterMode + " currentValue=" + previousAutoMinShutterValue);
 
             String targetMode = minimumShutterSpeedDenominator <= 0 ? "auto" : "manual";
             if (supportedModes == null || !supportedModes.contains(targetMode)) {
+                autoMinShutterApplyStatus = "mode unsupported";
                 updateStatus("Camera does not expose the requested ISO Auto minimum shutter mode");
                 AppLog.write(this, "ISO Auto minimum shutter request skipped: mode "
                         + targetMode + " not supported");
@@ -586,6 +598,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             Pair<Integer, Integer> chosen = null;
             if ("manual".equals(targetMode)) {
                 if (supportedValues == null || supportedValues.size() == 0) {
+                    autoMinShutterApplyStatus = "values unavailable";
                     updateStatus("Camera does not expose manual ISO Auto shutter values");
                     AppLog.write(this, "ISO Auto minimum shutter request skipped: no supported values");
                     return;
@@ -593,6 +606,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 chosen = chooseSupportedShutterValue(supportedValues,
                         minimumShutterSpeedDenominator);
                 if (chosen == null) {
+                    autoMinShutterApplyStatus = "requested value unsupported";
                     updateStatus("Requested minimum shutter speed is not supported");
                     AppLog.write(this, "ISO Auto minimum shutter request skipped: no exact native value for 1/"
                             + minimumShutterSpeedDenominator);
@@ -600,40 +614,45 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 }
             }
 
-            previousAutoMinShutterMode = modifier.getIsoAutoMinShutterSpeedMode();
-            previousAutoMinShutterValue = modifier.getIsoAutoMinShutterSpeedValue();
             previousAutoMinShutterSaved = true;
 
-            modifier.setIsoAutoMinShutterSpeedMode(targetMode);
+            Camera.Parameters updateParameters = createEmptyCameraParameters();
+            CameraEx.ParametersModifier updateModifier =
+                    cameraEx.createParametersModifier(updateParameters);
+            updateModifier.setIsoAutoMinShutterSpeedMode(targetMode);
             if ("manual".equals(targetMode)) {
-                modifier.setIsoAutoMinShutterSpeedValue(chosen);
+                updateModifier.setIsoAutoMinShutterSpeedValue(chosen);
             }
-            normalCamera.setParameters(parameters);
+            normalCamera.setParameters(updateParameters);
             autoMinShutterApplied = true;
 
-            try {
-                Camera.Parameters verifiedParameters = normalCamera.getParameters();
-                CameraEx.ParametersModifier verifiedModifier =
-                        cameraEx.createParametersModifier(verifiedParameters);
-                String verifiedMode = verifiedModifier.getIsoAutoMinShutterSpeedMode();
-                Pair<Integer, Integer> verifiedValue = verifiedModifier.getIsoAutoMinShutterSpeedValue();
-                AppLog.write(this, "Applied Sony ISO Auto minimum shutter mode=" + targetMode
-                        + " requested=" + (chosen == null ? "AUTO" : chosen.first + "/" + chosen.second)
-                        + " readBackMode=" + verifiedMode + " readBackValue=" + verifiedValue);
-                if (!targetMode.equals(verifiedMode)) {
-                    updateStatus("Camera did not confirm the requested minimum shutter mode");
-                    AppLog.write(this, "WARNING: camera read-back mode did not match request");
-                } else if (chosen != null && (verifiedValue == null
-                        || Math.abs((verifiedValue.first.intValue() / (double) verifiedValue.second.intValue())
-                                - (chosen.first.intValue() / (double) chosen.second.intValue())) > 0.0000001)) {
-                    updateStatus("Camera did not confirm the requested minimum shutter speed");
-                    AppLog.write(this, "WARNING: camera read-back value did not match request");
-                }
-            } catch (Throwable readBackError) {
-                AppLog.writeException(this,
-                        "ISO Auto minimum shutter was set but could not be read back", readBackError);
+            Camera.Parameters verifiedParameters = normalCamera.getParameters();
+            CameraEx.ParametersModifier verifiedModifier =
+                    cameraEx.createParametersModifier(verifiedParameters);
+            String verifiedMode = verifiedModifier.getIsoAutoMinShutterSpeedMode();
+            Pair<Integer, Integer> verifiedValue = verifiedModifier.getIsoAutoMinShutterSpeedValue();
+            boolean modeMatches = targetMode.equals(verifiedMode);
+            boolean valueMatches = chosen == null || sameShutterValue(verifiedValue, chosen);
+            autoMinShutterApplyStatus = modeMatches && valueMatches
+                    ? "camera confirmed" : "camera read-back mismatch";
+            AppLog.write(this, "ISO Auto minimum shutter isolated update: requestedMode="
+                    + targetMode + " requestedValue="
+                    + (chosen == null ? "AUTO" : chosen.first + "/" + chosen.second)
+                    + " readBackMode=" + verifiedMode + " readBackValue=" + verifiedValue
+                    + " result=" + autoMinShutterApplyStatus);
+            if (!modeMatches) {
+                updateStatus("Camera did not confirm the requested minimum shutter mode");
+                AppLog.write(this, "WARNING: camera read-back mode did not match request");
+            } else if (!valueMatches) {
+                updateStatus("Camera did not confirm the requested minimum shutter speed");
+                AppLog.write(this, "WARNING: camera read-back value did not match request");
+            } else {
+                updateStatus("Auto ISO minimum shutter confirmed: "
+                        + EyeFocusSettings.minAutoIsoShutterLabel(minimumShutterSpeedDenominator));
             }
+            logExposureState("after minimum-shutter update");
         } catch (Throwable error) {
+            autoMinShutterApplyStatus = "application failed";
             if (!autoMinShutterApplied) {
                 previousAutoMinShutterSaved = false;
                 previousAutoMinShutterMode = null;
@@ -641,6 +660,41 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             }
             AppLog.writeException(this, "Could not apply ISO Auto minimum shutter speed", error);
             updateStatus("ISO Auto minimum shutter setting failed - see diagnostics");
+        }
+    }
+
+    private Camera.Parameters createEmptyCameraParameters() {
+        Camera.Parameters parameters = cameraEx.createEmptyParameters();
+        parameters.set("isEmptyParameters", 1);
+        return parameters;
+    }
+
+    private boolean sameShutterValue(Pair<Integer, Integer> first,
+                                     Pair<Integer, Integer> second) {
+        if (first == null || second == null || first.first == null || first.second == null
+                || second.first == null || second.second == null
+                || first.second.intValue() == 0 || second.second.intValue() == 0) return false;
+        double a = first.first.intValue() / (double) first.second.intValue();
+        double b = second.first.intValue() / (double) second.second.intValue();
+        return Math.abs(a - b) < 0.0000001;
+    }
+
+    private void logExposureState(String stage) {
+        if (normalCamera == null || cameraEx == null) return;
+        try {
+            Camera.Parameters parameters = normalCamera.getParameters();
+            CameraEx.ParametersModifier modifier = cameraEx.createParametersModifier(parameters);
+            Pair<Integer, Integer> actualShutter = modifier.getShutterSpeed();
+            Pair<Integer, Integer> minShutter = modifier.getIsoAutoMinShutterSpeedValue();
+            AppLog.write(this, "Exposure snapshot [" + stage + "]: ISO="
+                    + modifier.getISOSensitivity() + " shutter=" + actualShutter
+                    + " minShutterMode=" + modifier.getIsoAutoMinShutterSpeedMode()
+                    + " minShutterValue=" + minShutter
+                    + " selectedAppSetting="
+                    + EyeFocusSettings.minAutoIsoShutterLabel(minimumShutterSpeedDenominator)
+                    + " settingStatus=" + autoMinShutterApplyStatus);
+        } catch (Throwable error) {
+            AppLog.writeException(this, "Could not read exposure snapshot [" + stage + "]", error);
         }
     }
 
@@ -668,16 +722,17 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         if (!autoMinShutterApplied || !previousAutoMinShutterSaved
                 || normalCamera == null || cameraEx == null) return;
         try {
-            Camera.Parameters parameters = normalCamera.getParameters();
-            CameraEx.ParametersModifier modifier = cameraEx.createParametersModifier(parameters);
+            Camera.Parameters updateParameters = createEmptyCameraParameters();
+            CameraEx.ParametersModifier modifier =
+                    cameraEx.createParametersModifier(updateParameters);
             String mode = previousAutoMinShutterMode == null
                     ? "auto" : previousAutoMinShutterMode;
             modifier.setIsoAutoMinShutterSpeedMode(mode);
             if ("manual".equals(mode) && previousAutoMinShutterValue != null) {
                 modifier.setIsoAutoMinShutterSpeedValue(previousAutoMinShutterValue);
             }
-            normalCamera.setParameters(parameters);
-            AppLog.write(this, "Restored camera ISO Auto minimum shutter setting: mode="
+            normalCamera.setParameters(updateParameters);
+            AppLog.write(this, "Restored camera ISO Auto minimum shutter setting with isolated update: mode="
                     + mode + " value=" + previousAutoMinShutterValue);
         } catch (Throwable error) {
             AppLog.writeException(this, "Could not restore previous ISO Auto minimum shutter setting", error);
@@ -1158,6 +1213,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     private void capture() {
         if (cameraEx == null || normalCamera == null || capturing || !previewStarted) return;
+        logExposureState("capture start");
         capturing = true;
         final int captureId = ++captureRequestSequence;
         if (previewSequenceRestart != null) {
@@ -1249,6 +1305,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                         || cameraEx == null || normalCamera != captureCamera) return;
                 try {
                     captureCamera.setPreviewCallback(null);
+                    logExposureState("immediately before burstableTakePicture");
                     AppLog.write(LiveViewActivity.this,
                             "Physical shutter pressed: calling CameraEx.burstableTakePicture");
                     cameraEx.setShutterListener(new CameraEx.ShutterListener() {
