@@ -2,7 +2,7 @@
 
 Native PlayMemories Camera App prototype for the original Sony α7 (ILCE-7), using Sony's built-in human face-detection metadata.
 
-The application is a **full-frame manual-focus aid**. It reads Sony's native face/eye metadata, displays left/right eye markers over the live preview, and reports local sharpness measurements. Preview magnification is deliberately disabled in this release; the live image remains full-frame.
+The application is a **manual-focus aid with a full-frame default preview**. It reads Sony's native face/eye metadata, displays left/right eye markers over the live preview, and reports local sharpness measurements. An optional half-press mode temporarily magnifies the selected eye only while the shutter is held halfway.
 
 ## Target
 - Camera: Sony α7 ILCE-7 (original generation)
@@ -14,13 +14,17 @@ The application is a **full-frame manual-focus aid**. It reads Sony's native fac
 The current release includes:
 - Native camera live view using Sony `CameraEx`.
 - Sony human face-detection metadata and `FaceInfo.leftEye/rightEye` markers (no software pet detection).
-- Full-frame preview only; automatic and manual preview magnification are disabled.
+- Full-frame preview at rest, with optional momentary native eye magnification while the shutter is half-pressed; releasing S1 returns to the full-frame view.
+- Configurable native magnification level (2x, 4x, 5.9x, or the camera's maximum supported level).
+- Configurable Sony ISO Auto minimum-shutter-speed threshold (AUTO, 1/30, 1/60, 1/125, 1/250, 1/500, or 1/1000), applied only when the camera exposes that native setting.
 - In-app viewing of the latest photo using the camera's preview image, opened with the physical PLAY button.
 - Return from photo review to Live View with a half-press of the shutter.
 - Configurable eye selection and tracking sensitivity.
 - In-app diagnostics opened by **long-pressing Delete while on the main menu**.
 
-The app targets the original ILCE-7 and records camera preview, face callbacks, eye coordinates and sharpness measurements in its diagnostic log.
+The minimum-shutter threshold is applied through Sony `CameraEx.ParametersModifier` using the camera-reported supported modes and values. The previous camera setting is restored when Live View closes. This is a camera-native Auto ISO threshold; it does not override a manually selected ISO, and aperture behaviour remains controlled by the camera's exposure mode (for example, aperture stays user-selected in A mode).
+
+The app targets the original ILCE-7 and records camera preview, face callbacks, eye coordinates, sharpness measurements, native magnification callbacks, and exposure-setting support in its diagnostic log.
 
 ## Build
 The Android project targets the old Sony camera runtime (minimum/target SDK 10, Java 6 source compatibility) and uses the OpenMemories Framework and Sony API stubs.
