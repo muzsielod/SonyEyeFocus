@@ -1,37 +1,167 @@
 # Sony EyeFocus
 
-Native PlayMemories Camera App prototype for the original Sony α7 (ILCE-7), using Sony's built-in human face-detection metadata.
+Sony EyeFocus is a native PlayMemories camera-app prototype for the original Sony α7 (ILCE-7). It uses the camera's built-in Sony CameraEx human face-detection metadata to locate eyes and provides native preview magnification plus local sharpness feedback as a **manual-focus aid**.
 
-The application is a **manual-focus aid with two eye-magnification modes**. By default, it automatically magnifies and tracks the selected detected eye. An optional half-press-only mode keeps the preview full-frame until the shutter is held halfway, then magnifies and tracks the selected eye. It also displays left/right eye markers and local sharpness measurements.
+The target camera is the original ILCE-7 running firmware 3.20 in the Sony PlayMemories / Scalar Android runtime. The app is designed around the APIs exposed by that camera generation.
 
-## Target
-- Camera: Sony α7 ILCE-7 (original generation)
-- Firmware: 3.20
-- Runtime: Sony PlayMemories / Scalar Android environment
-- Install: PMCA-RE
+## Target and release
 
-## Development
-The current release includes:
-- Native camera live view using Sony `CameraEx`.
-- Compact three-line live-view status HUD with a bottom inset to keep all preview text visible.
-- Sony human face-detection metadata and `FaceInfo.leftEye/rightEye` markers (no software pet detection).
-- Automatic native eye magnification and tracking by default; optional half-press-only mode magnifies the eye only while S1 is held and returns to full-frame on release.
-- Configurable native magnification level (2x, 4x, 5.9x, or the camera's maximum supported level).
-- Configurable camera-native minimum shutter-speed limit (AUTO, 1/30, 1/60, 1/125, 1/250, 1/500, or 1/1000), using the legacy CameraEx API supported by the original α7.
-- In-app viewing of the latest photo using the camera's preview image, opened with the physical PLAY button.
-- Return from photo review to Live View with a half-press of the shutter.
-- Configurable eye selection and tracking sensitivity.
-- In-app diagnostics opened by **long-pressing Delete while on the main menu**.
+- **Camera:** Sony α7 ILCE-7 (first generation)
+- **Target firmware:** 3.20
+- **Runtime:** Sony PlayMemories / Scalar Android environment
+- **Installation:** PMCA-RE
+- **Current app version:** 0.9.13 (version code 24)
 
-The minimum-shutter limit uses Sony `CameraEx.ParametersModifier.isSupportedAutoShutterSpeedLowLimit()`, `getAutoShutterSpeedLowLimit()`, and `setAutoShutterSpeedLowLimit(int)`. It is applied through the same `createEmptyParameters()` update path used by the standalone MinShutter app supplied with this project. The setting is stored by the camera rather than by the EyeFocus session: it remains active after EyeFocus closes and is cleared by selecting AUTO. Like the standalone app, the setting may be reset when the camera sleeps or powers off.
+Compatibility with other camera models or firmware versions is not guaranteed.
 
-The app targets the original ILCE-7 and records camera preview, face callbacks, eye coordinates, sharpness measurements, native magnification callbacks, and exposure-setting support in its diagnostic log.
+## Features
+
+### Live View and eye tracking
+
+- Opens the camera's native live view through Sony `CameraEx`.
+- Uses Sony's built-in **human face and eye metadata** (`FaceInfo`) to locate the subject's left and right eyes.
+- Tracks the best detected face and updates the eye positions as the subject moves.
+- Provides three eye-selection modes:
+  - **AUTO:** selects the detected eye nearer the centre of the frame, falling back to the other eye if one is unavailable.
+  - **SUBJECT LEFT**
+  - **SUBJECT RIGHT**
+- Provides **LOW**, **MEDIUM**, and **HIGH** tracking-sensitivity settings. These adjust how quickly the magnifier follows eye-position changes.
+- Provides an **eye-loss hold time** of 3, 4, or 5 seconds. **UNLIMITED (UNTIL SHUTTER)** keeps the last magnified position until the shutter is pressed.
+- The app currently uses Sony's human face-detection metadata only. Software pet-eye detection is not included.
+
+### Native eye magnification
+
+The **MAGNIFICATION MODE** setting offers two behaviours:
+
+- **AUTO:** automatically magnifies and tracks the selected detected eye when an eye is available.
+- **HALF-PRESS ONLY:** keeps the preview at full frame until the shutter is half-pressed (S1). While S1 is held, the app magnifies and tracks the selected eye. Releasing S1 returns to the full-frame preview.
+
+The magnification level can be selected as **2.0x**, **4.0x**, **5.9x**, or **MAX (body limit)**, depending on the levels reported by the camera.
+
+Magnification is performed by the camera's native preview-magnification API. The eye markers are intentionally hidden while the preview is magnified because the camera's zoomed-preview coordinates do not provide a consistently reliable overlay transform on every orientation.
+
+**Half-press is used as a magnification trigger only. EyeFocus does not command lens autofocus.**
+
+### Per-eye sharpness feedback
+
+- Estimates local sharpness around each detected eye from preview-frame luminance.
+- Uses a gradient-energy (Tenengrad-style) measurement over a small region around the eye.
+- Uses the Android camera preview callback when supported and a Sony `CameraSequence` JPEG-preview path as a fallback when the Android callback does not deliver frames.
+- Displays separate left- and right-eye sharpness scores in the Live View status area.
+- Colour-codes the eye markers: green indicates the current sharpness estimate has reached the app's threshold; amber indicates tracking / not currently classified as sharp; purple marks the secondary eye.
+
+This is a live-preview estimate, not a guarantee of focus on the final photograph. It can be affected by subject detail, motion, lighting, preview compression, and the camera's preview pipeline.
+
+### Camera-native minimum shutter-speed limit
+
+The menu item **AUTO ISO MIN SHUTTER** provides the camera-native minimum-shutter limit used by the standalone MinShutter app supplied during development.
+
+Available settings:
+
+- **AUTO**
+- **1/30**
+- **1/60**
+- **1/125**
+- **1/250**
+- **1/500**
+- **1/1000**
+
+Implementation details:
+
+- Uses the legacy CameraEx `isSupportedAutoShutterSpeedLowLimit()`, `getAutoShutterSpeedLowLimit()`, and `setAutoShutterSpeedLowLimit(int)` API exposed by the original α7 runtime.
+- Applies the value through `CameraEx.createEmptyParameters()` and `Camera.setParameters()`, matching the standalone MinShutter app's update method.
+- Reads the value back from the camera and records whether the requested value was confirmed.
+- The setting is held by the camera rather than restored when the EyeFocus Live View session closes. Select **AUTO** to clear the limit.
+- Like the standalone implementation, the camera may reset this value after sleep or a power cycle.
+
+This is **not** the newer ISO Auto Min. SS V12 API, which is not available in the original α7 CameraEx runtime. The actual exposure response remains subject to the camera's own exposure mode, metering, ISO limits, and other camera settings.
+
+### Still capture and continuous shooting
+
+- Captures through Sony `CameraEx.burstableTakePicture`.
+- Stops native preview magnification before requesting the still image and waits for Sony's magnification-disabled callback, with a bounded fallback if the callback is not received.
+- Restarts the preview and eye tracking after capture.
+- Holding the full shutter (S2) requests repeated captures. The app queues requests and allows the preview pipeline to settle between frames to reduce capture/preview conflicts.
+- Records the requested and read-back minimum-shutter value, ISO, and shutter-speed information around capture for diagnostics.
+
+### Latest-photo preview
+
+- The physical **PLAY** button opens EyeFocus's photo-preview screen.
+- The viewer retrieves the newest image through the OpenMemories `MediaManager` and displays the camera-provided screen-nail / preview image.
+- A new PLAY press, half-press of the shutter, ENTER, DELETE, full shutter, or BACK returns to the shooting screen as applicable.
+- The main menu also includes **VIEW LAST PHOTO**.
+
+The in-app viewer displays the camera-provided preview, not a full-resolution editor or replacement for the camera's normal playback application.
+
+### Live View status display
+
+The compact three-line status HUD shows the current state message, left/right sharpness scores, eye-loss hold time, selected minimum-shutter value, preview-source status, and the physical-control hints. Its reduced text size and bottom inset are intended to keep the full footer visible on the camera display.
+
+Pressing the camera's **MENU** key opens the camera menu. EyeFocus hides its overlay and status HUD while the native menu is open, then restores them when the menu is closed.
+
+### Diagnostics and logging
+
+- From the main menu, **long-press DELETE** (about 850 ms) to open the diagnostics screen.
+- Displays a diagnostic camera preview and reports preview configuration, focus mode, supported face-detection modes, and native magnification levels.
+- The full shutter key (S2) runs a short native magnification test; DELETE returns to the main menu.
+- Records application events, camera/runtime capabilities, face and eye callbacks, preview availability, sharpness-state changes, magnification callbacks, exposure state, and exceptions.
+- Writes the diagnostic log directly to **`/mnt/sdcard/LOG/log.txt`**, flushing and syncing each append. If shared storage cannot be used, the app falls back to its private app-storage log.
+- The diagnostic screen shows the resolved log path. The file can be copied from the camera's SD-card storage for troubleshooting.
+
+## Main-menu settings
+
+The menu provides:
+
+| Setting | Available values / behaviour |
+|---|---|
+| MAGNIFICATION MODE | AUTO / HALF-PRESS ONLY |
+| MAGNIFICATION LEVEL | 2.0x / 4.0x / 5.9x / MAX |
+| AUTO ISO MIN SHUTTER | AUTO / 1/30 / 1/60 / 1/125 / 1/250 / 1/500 / 1/1000 |
+| EYE SELECTION | AUTO / SUBJECT LEFT / SUBJECT RIGHT |
+| TRACKING SENSITIVITY | LOW / MEDIUM / HIGH |
+| EYE-LOSS HOLD TIME | 3s / 4s / 5s / UNLIMITED (UNTIL SHUTTER) |
+
+Application preferences are stored locally by Android SharedPreferences and remain saved between app sessions.
+
+## Camera controls
+
+### Main menu
+
+- **UP / DOWN** or the camera control wheel: move through menu items.
+- **LEFT / RIGHT:** change the selected setting.
+- **ENTER:** activate the selected item.
+- **S1 / S2:** open Live View.
+- **PLAY:** open the latest-photo preview.
+- **DELETE held for about 850 ms:** open diagnostics.
+- **DELETE twice within one second:** request app exit and show the confirmation dialog.
+
+### Live View
+
+- **S1 half-press:** magnifies the selected eye only when HALF-PRESS ONLY mode is enabled. Release S1 to return to full frame.
+- **S2 full press:** take a photograph.
+- **Hold S2:** continue requesting frames.
+- **PLAY:** open the latest-photo preview.
+- **MENU:** show or hide the camera's native menu.
+
+### Diagnostics
+
+- **S2:** run the native preview-magnification test.
+- **ENTER:** display the current diagnostic-log path.
+- **DELETE:** return to the main menu.
 
 ## Build
-The Android project targets the old Sony camera runtime (minimum/target SDK 10, Java 6 source compatibility) and uses the OpenMemories Framework and Sony API stubs.
+
+The Android project targets the legacy Sony camera runtime (minimum/target SDK 10 and Java 6 source compatibility) and uses the OpenMemories Framework plus Sony API stubs.
 
 See [BUILDING.md](BUILDING.md) for the developer build and installation workflow.
 
+## Limitations
+
+- EyeFocus is a **manual-focus assistance tool**. It does not drive lens autofocus, guarantee that the detected eye is the intended subject, or guarantee that the final photograph is in focus.
+- Detection depends on the camera's built-in human face/eye metadata. It is not a general-purpose animal-eye or pet-eye detector.
+- Sharpness feedback is calculated from preview frames and is an estimate, not a calibrated focus measurement.
+- Native magnification, face-detection metadata, and the minimum-shutter API are camera-specific. The project targets the original ILCE-7 with firmware 3.20; behaviour on other Sony bodies is unverified.
+- Experimental camera software may behave unexpectedly or affect normal camera operation. Back up important photographs and stop using the app if the camera behaves abnormally.
 
 ## Disclaimer
 
@@ -48,17 +178,3 @@ See [BUILDING.md](BUILDING.md) for the developer build and installation workflow
 ## License
 
 Original project-authored source code and materials are licensed under **GNU GPL-2.0-or-later**; see `LICENSE`. The OpenMemories Framework, Sony API stubs, and other third-party components remain subject to their own licenses and notices.
-
-
-## Magnification modes and capture safety
-
-- The **MAGNIFICATION MODE** setting defaults to **AUTO**. In AUTO, a detected eye is magnified and tracked automatically, as in the earlier EyeFocus behaviour. Select **HALF-PRESS ONLY** to keep the preview full-frame until the shutter is half-pressed; magnification then follows the selected eye and returns to full-frame on release.
-- The full shutter request first stops native preview magnification and waits for Sony's magnification-disabled callback before starting `CameraEx.burstableTakePicture`. A 900 ms fallback handles firmware builds that do not send the callback. This is separate from autofocus; EyeFocus remains a manual focus aid.
-- The minimum-shutter option uses the legacy camera-wide shutter-low-limit API. The actual exposure response still requires validation on the target α7.
-
-
-## Minimum shutter limit
-
-EyeFocus uses the legacy CameraEx auto-shutter-low-limit API used by the supplied MinShutter app. This is distinct from the newer ISO Auto Min. SS V12 API, which is not present in the original α7 runtime. The app verifies the current value by reading it back from CameraEx. The camera stores the value outside the EyeFocus session; it is not restored when Live View closes. Select AUTO to clear the limit. The setting may be reset when the camera sleeps or powers off.
-
-Native values follow the MinShutter app's shutter-duration encoding: AUTO=0, 1/1000=1000, 1/500=2000, 1/250=4000, 1/125=8000, 1/60=16000, and 1/30=32000.
