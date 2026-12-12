@@ -47,14 +47,16 @@ final class SonyAppInfo {
         Intent intent = new Intent(ACTION_NOTIFY_APP_INFO);
         intent.putExtra("large_category", largeCategory);
         intent.putExtra("small_category", smallCategory);
-        intent.putExtra("class_name", context.getClass().getName());
+        // Sony expects the registered application root, not the current child
+        // Activity. MainActivity is the MAIN/LAUNCHER activity for EyeFocus.
+        intent.putExtra("class_name", MainActivity.class.getName());
         intent.putExtra("package_name", context.getPackageName());
         intent.putExtra("pullingback_key", pullingBackKeys);
         intent.putExtra("resume_key", resumeKeys);
         try {
             context.sendBroadcast(intent);
             AppLog.write(context, "Sony AppInfo registered: " + largeCategory + "/"
-                    + smallCategory + " class=" + context.getClass().getName()
+                    + smallCategory + " class=" + MainActivity.class.getName()
                     + " playbackScanCode=" + SCAN_CODE_PLAYBACK);
         } catch (Throwable error) {
             AppLog.writeException(context, "Sony AppInfo registration failed", error);
