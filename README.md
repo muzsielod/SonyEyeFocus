@@ -2,7 +2,7 @@
 
 Native PlayMemories Camera App prototype for the original Sony α7 (ILCE-7), using Sony's built-in human face-detection metadata.
 
-The application is intended to assist **manual focus** by reading Sony's native face/eye metadata and positioning the camera's built-in preview magnifier on the selected eye.
+The application is a **full-frame manual-focus aid**. It reads Sony's native face/eye metadata, displays left/right eye markers over the live preview, and reports local sharpness measurements. Preview magnification is deliberately disabled in this release; the live image remains full-frame.
 
 ## Target
 - Camera: Sony α7 ILCE-7 (original generation)
@@ -11,16 +11,16 @@ The application is intended to assist **manual focus** by reading Sony's native 
 - Install: PMCA-RE
 
 ## Development
-The initial prototype is developed on the `prototype/native-eye-assist` branch. It includes:
-- Native camera live view.
-- Sony `CameraEx` human face-detection listener and `FaceInfo.leftEye/rightEye` tracking (no software pet/automatic detection mode).
-- Sony preview magnification API.
-- Equal-sized, score-free eye markers that disappear while zoomed.
-- Native MENU passthrough and in-app latest-photo viewing through OpenMemories screen-nail previews.
-- Configurable automatic/manual eye selection, magnification and tracking sensitivity.
+The current release includes:
+- Native camera live view using Sony `CameraEx`.
+- Sony human face-detection metadata and `FaceInfo.leftEye/rightEye` markers (no software pet detection).
+- Full-frame preview only; automatic and manual preview magnification are disabled.
+- In-app viewing of the latest photo using the camera's preview image, opened with the physical PLAY button.
+- Return from photo review to Live View with a half-press of the shutter.
+- Configurable eye selection and tracking sensitivity.
 - In-app diagnostics opened by **long-pressing Delete while on the main menu**.
 
-The camera's runtime support for these calls must still be verified on a physical ILCE-7. The app records the actual APIs, supported magnification levels, face callbacks and eye coordinate values in its diagnostic log.
+The app targets the original ILCE-7 and records camera preview, face callbacks, eye coordinates and sharpness measurements in its diagnostic log.
 
 ## Build
 The Android project targets the old Sony camera runtime (minimum/target SDK 10, Java 6 source compatibility) and uses the OpenMemories Framework and Sony API stubs.
