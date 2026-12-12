@@ -23,6 +23,7 @@ android {
 }
 
 dependencies {
-    // Compile against Sony's camera APIs; the camera provides these classes at runtime.
+    // The framework supplies MediaManager/ImageInfo; Sony APIs come from camera runtime.
+    compile 'com.github.ma1co.OpenMemories-Framework:framework:-SNAPSHOT'
     compileOnly 'com.github.ma1co.OpenMemories-Framework:stubs:-SNAPSHOT'
 }
