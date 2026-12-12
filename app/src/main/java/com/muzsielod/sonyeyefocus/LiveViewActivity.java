@@ -1175,7 +1175,6 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         capturing = false;
         currentEye = null;
         leftEyePoint = rightEyePoint = null;
-        sharpnessEye = null;
         leftSharpness.reset();
         rightSharpness.reset();
         updateEyeOverlay();
