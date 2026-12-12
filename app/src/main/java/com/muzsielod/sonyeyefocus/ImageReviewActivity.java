@@ -302,8 +302,16 @@ public final class ImageReviewActivity extends Activity {
             }
 
             if (bestFace == null) {
+                if (EyeFocusSettings.detectionMode(this) != EyeFocusSettings.DETECT_HUMAN) {
+                    android.graphics.PointF pet = PetEyeDetector.findEyePair(detectorBitmap);
+                    if (pet != null) {
+                        setAnchorFromUprightImage(clamp01(pet.x / 2000.0f + 0.5f), clamp01(pet.y / 2000.0f + 0.5f));
+                        anchorDescription = "heuristic pet eye";
+                        return;
+                    }
+                }
                 anchorDescription = "image centre";
-                AppLog.write(this, "Photo review face detection: no face; using image centre");
+                AppLog.write(this, "Photo review face/pet detection: no target; using centre");
                 return;
             }
 

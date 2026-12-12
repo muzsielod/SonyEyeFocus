@@ -131,6 +131,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private int magnificationChoice;
     private int eyeSelection;
     private int sensitivity;
+    private int detectionMode;
+    private long lastHumanFaceAt;
+    private long lastPetDetectionAt;
     private int magnifierX;
     private int magnifierY;
     private int magnifierLimit;
@@ -293,7 +296,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private final CameraEx.FaceDetectionListener faceListener =
             new CameraEx.FaceDetectionListener() {
         public void onFaceDetected(final FaceInfo[] faces, CameraEx source) {
-            if (source != cameraEx || !resumed) return;
+            if (source != cameraEx || !resumed || detectionMode == EyeFocusSettings.DETECT_PET) return;
             handler.post(new Runnable() {
                 public void run() {
                     processFaces(faces);
@@ -314,6 +317,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         magnificationChoice = EyeFocusSettings.magnificationChoice(this);
         eyeSelection = EyeFocusSettings.eyeSelection(this);
         sensitivity = EyeFocusSettings.sensitivity(this);
+        detectionMode = EyeFocusSettings.detectionMode(this);
         eyeLossHoldSeconds = EyeFocusSettings.eyeLossHoldSeconds(this);
 
         FrameLayout root = new FrameLayout(this);
@@ -511,7 +515,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 AppLog.write(this, "CameraEx face detection start failed: " + error);
             }
             handler.removeCallbacks(previewSequenceFallback);
-            if (previewLumaSupported) {
+            if (previewLumaSupported && detectionMode != EyeFocusSettings.DETECT_PET) {
                 handler.postDelayed(previewSequenceFallback, 1600L);
             } else {
                 startSonyPreviewReader();
@@ -681,6 +685,27 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     private void processSonyPreviewBitmap(Bitmap bitmap, boolean firstFrame) {
         long now = SystemClock.uptimeMillis();
+        if (detectionMode == EyeFocusSettings.DETECT_PET
+                || (detectionMode == EyeFocusSettings.DETECT_AUTO && now - lastHumanFaceAt > 900L)) {
+            if (now - lastPetDetectionAt > 280L) {
+                lastPetDetectionAt = now;
+                android.graphics.PointF pet = PetEyeDetector.findEyePair(bitmap);
+                if (pet != null) {
+                    Point target = new Point(Math.round(pet.x), Math.round(pet.y));
+                    currentEye = target; sharpnessEye = copyPoint(target); lastEyeSeenAt = now;
+                    leftEyePoint = new Point(target.x - 35, target.y);
+                    rightEyePoint = new Point(target.x + 35, target.y);
+                    leftEyeForSharpness = copyPoint(leftEyePoint);
+                    rightEyeForSharpness = copyPoint(rightEyePoint);
+                    updateEyeOverlay();
+                    if (runtimeAutoEnabled && !manualOverride) trackEye(target);
+                    if (now - lastEyeLogAt > 2500L) {
+                        lastEyeLogAt = now;
+                        AppLog.write(this, "Pet-eye heuristic target=" + target);
+                    }
+                }
+            }
+        }
         Point left = copyPoint(leftEyeForSharpness);
         Point right = copyPoint(rightEyeForSharpness);
         boolean transitioned = false;
@@ -761,7 +786,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private void processFaces(FaceInfo[] faces) {
-        if (!resumed || cameraMenuOpen || cameraEx == null) return;
+        if (!resumed || cameraMenuOpen || cameraEx == null || detectionMode == EyeFocusSettings.DETECT_PET) return;
         if (faces == null || faces.length == 0) return;
 
         FaceInfo best = null;
@@ -781,6 +806,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             }
         }
         if (best == null) return;
+        lastHumanFaceAt = SystemClock.uptimeMillis();
 
         leftEyePoint = normalizePoint(best.leftEye);
         rightEyePoint = normalizePoint(best.rightEye);
