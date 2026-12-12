@@ -316,6 +316,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         eyeSelection = EyeFocusSettings.eyeSelection(this);
         sensitivity = EyeFocusSettings.sensitivity(this);
         eyeLossHoldSeconds = EyeFocusSettings.eyeLossHoldSeconds(this);
+        AppLog.write(this, "Detection backend: Sony CameraEx human face detection only; software pet detection removed");
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
@@ -762,7 +763,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private void processFaces(FaceInfo[] faces) {
-        if (!resumed || cameraMenuOpen || cameraEx == null);
+        if (!resumed || cameraMenuOpen || cameraEx == null) return;
         if (faces == null || faces.length == 0) return;
 
         FaceInfo best = null;
