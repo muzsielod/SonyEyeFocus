@@ -243,6 +243,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private boolean androidS1_1Down;
     private boolean androidS1_2Down;
     private boolean magnified;
+    // A timed-out Sony callback does not prove that the camera rejected the
+    // request. Preserve this uncertainty until an explicit stop or state callback.
+    private boolean magnificationMayBeActive;
     private boolean magnificationRequestPending;
     private Runnable magnificationRequestTimeout;
     private int magnificationRequestSequence;
@@ -357,7 +360,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             long now = SystemClock.uptimeMillis();
             if (!shutterSequenceActive && eyeLossHoldSeconds > 0 && lastEyeSeenAt > 0
                     && now - lastEyeSeenAt > eyeLossHoldSeconds * 1000L) {
-                if (magnified || magnificationRequestPending) {
+                if (magnified || magnificationRequestPending || magnificationMayBeActive) {
                     stopHalfPressMagnification("Eye lost for " + eyeLossHoldSeconds + "s - full frame");
                 }
                 currentEye = null;
@@ -499,6 +502,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     }
                     magnificationRequestPending = false;
                     magnified = enabled;
+                    magnificationMayBeActive = enabled;
                     magnificationFactor = enabled ? factor : 100;
                     selectedMagnificationLevel = enabled ? level : -1;
                     if (coords != null) {
@@ -2359,7 +2363,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 if (AppLog.isLoggingEnabled()) AppLog.writeWarning(LiveViewActivity.this,
                         "Native magnification callback timed out after "
                         + MAGNIFICATION_CALLBACK_TIMEOUT_MS
-                        + "ms; pending state cleared so eye tracking can retry");
+                        + "ms; pending state cleared for retry, possible camera zoom retained until explicit stop");
                 // Do not call stopPreviewMagnification here: the camera may have
                 // applied the request but lost only the callback. A fresh eye update
                 // can safely reassert the requested level/centre.
@@ -2381,6 +2385,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     Integer.valueOf(nextX), Integer.valueOf(nextY)));
             if (AppLog.isLoggingEnabled()) PerformanceMonitor.recordMagnificationRequest(SystemClock.uptimeMillis());
             magnificationRequestPending = true;
+            magnificationMayBeActive = true;
             scheduleMagnificationRequestTimeout();
             selectedMagnificationLevel = level;
             magnificationFactor = factor;
@@ -2402,6 +2407,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private void clearMagnificationState() {
         cancelMagnificationRequestTimeout();
         magnified = false;
+        magnificationMayBeActive = false;
         magnificationRequestPending = false;
         magnificationFactor = 100;
         selectedMagnificationLevel = -1;
@@ -2415,7 +2421,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private void stopHalfPressMagnification(String reason) {
-        if (cameraEx != null && (magnified || magnificationRequestPending || halfShutterHeld)) {
+        if (cameraEx != null && (magnified || magnificationMayBeActive
+                || magnificationRequestPending || halfShutterHeld)) {
             try {
                 cameraEx.stopPreviewMagnification();
                 if (AppLog.isLoggingEnabled()) AppLog.write(this, "Native preview magnification stopped: " + reason);
