@@ -26,8 +26,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Process-wide logging independent of camera preview, diagnostics UI and Activity lifetime.
- * Normal events are queued to a dedicated writer; fatal exceptions are flushed and synced.
+ * Opt-in diagnostic sessions. No writer, queue activity, or crash hook exists while OFF.
+ * Active sessions use a bounded queue and a dedicated background writer.
  */
 final class AppLog {
     private static final String TAG = "SonyEyeFocus";
@@ -47,45 +47,125 @@ final class AppLog {
     private static boolean crashHandlerInstalled;
     private static boolean drainScheduled;
     private static boolean fallbackDrainRunning;
+    private static volatile boolean stopping;
     private static long droppedEntries;
     private static Context appContext;
     private static HandlerThread writerThread;
     private static Handler writerHandler;
     private static volatile boolean externalStorageWriteFailed;
-    private static volatile boolean verboseLogging;
+    private static volatile boolean loggingEnabled;
+    private static Thread.UncaughtExceptionHandler previousCrashHandler;
+    private static Thread.UncaughtExceptionHandler loggingCrashHandler;
 
     private AppLog() {}
 
-    /** Called by SonyEyeFocusApplication before the first Activity is created. */
-    static synchronized void initialize(Context context) {
-        installCrashHandler(context);
+    /** Called by the Application class; this only retains context and performs no logging I/O. */
+    static void initialize(Context context) {
         Context app = applicationContext(context);
         synchronized (QUEUE_LOCK) {
             appContext = app;
-            verboseLogging = EyeFocusSettings.verboseLogging(app);
-            ensureWriterLocked(app);
         }
-        writeSessionHeader(app);
     }
 
-    static synchronized void installCrashHandler(final Context context) {
-        if (crashHandlerInstalled) return;
+    /** Starts a fresh, user-requested logging session. Previous session files are preserved. */
+    static boolean startSession(Context context) {
         final Context app = applicationContext(context);
-        final Thread.UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
-        Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
+        if (app == null) return false;
+        synchronized (QUEUE_LOCK) {
+            if (loggingEnabled) return false;
+            appContext = app;
+            PENDING.clear();
+            drainScheduled = false;
+            fallbackDrainRunning = false;
+            droppedEntries = 0L;
+            externalStorageWriteFailed = false;
+            stopping = false;
+            loggingEnabled = true;
+            ensureWriterLocked(app);
+        }
+        installCrashHandler(app);
+        writeSessionHeader(app);
+        writeEvent(app, "Logging session started by user; detailed diagnostics enabled");
+        return true;
+    }
+
+    /**
+     * Writes and syncs the session-end marker before disabling the logger and shutting down
+     * its worker. If the flush cannot be confirmed, logging remains active for another attempt.
+     */
+    static boolean stopSession(Context context) {
+        final Context app = applicationContext(context);
+        synchronized (QUEUE_LOCK) {
+            if (!loggingEnabled) return true;
+            if (stopping) return false;
+            stopping = true;
+            PENDING.add(formatEntry("SONY EYEFOCUS SESSION STOP"));
+            scheduleDrainLocked(true);
+        }
+
+        if (!flushPending(app)) {
+            synchronized (QUEUE_LOCK) {
+                stopping = false;
+                QUEUE_LOCK.notifyAll();
+            }
+            return false;
+        }
+
+        HandlerThread thread;
+        synchronized (QUEUE_LOCK) {
+            if (!PENDING.isEmpty() || fallbackDrainRunning) {
+                stopping = false;
+                scheduleDrainLocked(true);
+                return false;
+            }
+            loggingEnabled = false;
+            stopping = false;
+            if (writerHandler != null) writerHandler.removeCallbacks(drainRunnable);
+            thread = writerThread;
+            writerHandler = null;
+            writerThread = null;
+            drainScheduled = false;
+            fallbackDrainRunning = false;
+            QUEUE_LOCK.notifyAll();
+        }
+        if (thread != null) thread.quit();
+        uninstallCrashHandler();
+        return true;
+    }
+
+    static boolean isLoggingEnabled() {
+        return loggingEnabled;
+    }
+
+    private static synchronized void installCrashHandler(final Context context) {
+        if (crashHandlerInstalled || !loggingEnabled) return;
+        final Context app = applicationContext(context);
+        previousCrashHandler = Thread.getDefaultUncaughtExceptionHandler();
+        loggingCrashHandler = new Thread.UncaughtExceptionHandler() {
             public void uncaughtException(Thread thread, Throwable error) {
                 try {
                     writeException(app, "UNCAUGHT EXCEPTION on thread "
                             + (thread == null ? "unknown" : thread.getName()), error);
-                } catch (Throwable loggingError) {
-                    Log.e(TAG, "Failed to persist uncaught exception", loggingError);
+                } catch (Throwable ignored) {
+                    // Preserve the platform's original uncaught-exception handling.
                 }
-                if (previous != null) previous.uncaughtException(thread, error);
+                if (previousCrashHandler != null) previousCrashHandler.uncaughtException(thread, error);
                 else if (error != null) error.printStackTrace();
             }
-        });
+        };
+        Thread.setDefaultUncaughtExceptionHandler(loggingCrashHandler);
         crashHandlerInstalled = true;
-        writeEvent(app, "Crash handler installed; log target=" + expectedExternalPath());
+        writeEvent(app, "Crash handler installed for this logging session");
+    }
+
+    private static synchronized void uninstallCrashHandler() {
+        if (!crashHandlerInstalled) return;
+        if (Thread.getDefaultUncaughtExceptionHandler() == loggingCrashHandler) {
+            Thread.setDefaultUncaughtExceptionHandler(previousCrashHandler);
+        }
+        loggingCrashHandler = null;
+        previousCrashHandler = null;
+        crashHandlerInstalled = false;
     }
 
     private static void writeSessionHeader(Context context) {
@@ -116,9 +196,8 @@ final class AppLog {
         header.append("External storage: state=").append(Environment.getExternalStorageState())
                 .append(", root=").append(Environment.getExternalStorageDirectory())
                 .append(", log=").append(expectedExternalPath()).append('\n');
-        header.append("Writer: dedicated background thread; diagnostics screen not required\n");
-        header.append("Verbose logging: ").append(verboseLogging ? "ON" : "OFF")
-                .append(" (errors and important events are always retained)\n");
+        header.append("Writer: created only for this user-started logging session\n");
+        header.append("Logging mode: all diagnostic categories enabled until explicitly stopped\n");
         header.append("============================================================");
         writeEvent(context, header.toString());
     }
@@ -138,40 +217,27 @@ final class AppLog {
         }
     }
 
-    /**
-     * Routine diagnostic details are opt-in. The default profile deliberately
-     * avoids string/file/logcat work for high-frequency tracking telemetry.
-     */
+    /** All diagnostic detail is recorded only while the user-started session is active. */
     static void write(Context context, String message) {
-        if (verboseLogging) enqueue(context, message, false);
+        if (loggingEnabled) enqueue(context, message, false);
     }
 
-    /** Important lifecycle/capture milestones are always retained, even in quiet mode. */
     static void writeEvent(Context context, String message) {
-        enqueue(context, message, false);
+        if (loggingEnabled) enqueue(context, message, false);
     }
 
-    /** Warnings are always retained and queued for prompt background persistence. */
     static void writeWarning(Context context, String message) {
-        enqueue(context, "WARNING: " + (message == null ? "null" : message), true);
-    }
-
-    static boolean isVerboseLoggingEnabled() {
-        return verboseLogging;
-    }
-
-    static void setVerboseLogging(Context context, boolean enabled) {
-        EyeFocusSettings.setVerboseLogging(context, enabled);
-        verboseLogging = enabled;
-        writeEvent(context, "Verbose diagnostic logging " + (enabled ? "ENABLED" : "DISABLED"));
+        if (loggingEnabled) enqueue(context,
+                "WARNING: " + (message == null ? "null" : message), true);
     }
 
     private static void enqueue(Context context, String message, boolean immediate) {
+        if (!loggingEnabled || stopping) return;
         String safeMessage = message == null ? "null" : message;
         synchronized (QUEUE_LOCK) {
+            if (!loggingEnabled || stopping) return;
             Context app = applicationContext(context);
             if (app != null) appContext = app;
-            ensureWriterLocked(context);
             if (PENDING.size() >= MAX_PENDING_ENTRIES) {
                 PENDING.remove(0);
                 droppedEntries++;
@@ -181,8 +247,9 @@ final class AppLog {
         }
     }
 
-    /** Exceptions are synchronously flushed and fsynced so the trace survives a crash. */
+    /** Exceptions are synchronously flushed and fsynced during an active logging session. */
     static void writeException(Context context, String message, Throwable error) {
+        if (!loggingEnabled || stopping) return;
         StringWriter trace = new StringWriter();
         if (error != null) error.printStackTrace(new PrintWriter(trace));
         String full = message + (error == null ? "" : "\n" + trace.toString());
@@ -266,6 +333,7 @@ final class AppLog {
             synchronized (QUEUE_LOCK) {
                 if (PENDING.isEmpty()) {
                     drainScheduled = false;
+                    QUEUE_LOCK.notifyAll();
                     return;
                 }
                 batch = new ArrayList<String>(PENDING);
@@ -302,12 +370,12 @@ final class AppLog {
         return contents.toString();
     }
 
-    private static void flushPending(Context context) {
+    private static boolean flushPending(Context context) {
         final CountDownLatch flushed = new CountDownLatch(1);
         Handler handler;
         boolean drainHere = false;
         synchronized (QUEUE_LOCK) {
-            ensureWriterLocked(context);
+            if (!loggingEnabled) return true;
             handler = writerHandler;
             if (Thread.currentThread() == writerThread) {
                 drainHere = true;
@@ -317,7 +385,9 @@ final class AppLog {
         }
         if (drainHere) {
             drainPendingOnWriter();
-            return;
+            synchronized (QUEUE_LOCK) {
+                return PENDING.isEmpty();
+            }
         }
         if (handler == null) {
             long deadline = System.currentTimeMillis() + FLUSH_TIMEOUT_MS;
@@ -328,11 +398,11 @@ final class AppLog {
                         QUEUE_LOCK.wait(100L);
                     } catch (InterruptedException ignored) {
                         Thread.currentThread().interrupt();
-                        return;
+                        return false;
                     }
                 }
+                return PENDING.isEmpty() && !fallbackDrainRunning;
             }
-            return;
         }
         if (!handler.post(new Runnable() {
             public void run() {
@@ -346,12 +416,28 @@ final class AppLog {
             synchronized (QUEUE_LOCK) {
                 scheduleDrainLocked(true);
             }
-            return;
+            long deadline = System.currentTimeMillis() + FLUSH_TIMEOUT_MS;
+            synchronized (QUEUE_LOCK) {
+                while ((!PENDING.isEmpty() || fallbackDrainRunning)
+                        && System.currentTimeMillis() < deadline) {
+                    try {
+                        QUEUE_LOCK.wait(100L);
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                        return false;
+                    }
+                }
+                return PENDING.isEmpty() && !fallbackDrainRunning;
+            }
         }
         try {
-            flushed.await(FLUSH_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            if (!flushed.await(FLUSH_TIMEOUT_MS, TimeUnit.MILLISECONDS)) return false;
         } catch (InterruptedException ignored) {
             Thread.currentThread().interrupt();
+            return false;
+        }
+        synchronized (QUEUE_LOCK) {
+            return PENDING.isEmpty() && !fallbackDrainRunning;
         }
     }
 
@@ -512,7 +598,8 @@ final class AppLog {
      * replace the active file; the log is already continuously updated during normal use.
      */
     static String exportLog(Context context) {
-        flushPending(context);
+        if (!loggingEnabled) return "Logging is OFF; no active session to export.";
+        if (!flushPending(context)) return "EXPORT FAILED: pending log entries could not be flushed.";
         synchronized (FILE_LOCK) {
             if (!externalStorageWriteFailed) {
                 File file = getExternalFile();
