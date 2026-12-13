@@ -4,7 +4,6 @@ import android.app.Activity;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.graphics.Matrix;
 import android.os.Bundle;
 import android.os.Handler;
 import android.view.Gravity;
@@ -69,7 +68,10 @@ public final class PhotoViewerActivity extends Activity {
 
         imageView = new ImageView(this);
         imageView.setBackgroundColor(0xff000000);
-        imageView.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        // Show the raw camera preview orientation. Portrait captures are not rotated
+        // into a narrow upright strip; CENTER_CROP uses the whole landscape LCD
+        // while preserving image proportions.
+        imageView.setScaleType(ImageView.ScaleType.CENTER_CROP);
         root.addView(imageView, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
 
         // Photo-review information belongs on the photo preview, not on Live View.
@@ -123,7 +125,11 @@ public final class PhotoViewerActivity extends Activity {
                     if (bitmap == null) {
                         throw new IllegalStateException("Could not decode the screen-nail preview");
                     }
-                    bitmap = orientPreview(bitmap, imageInfo.getOrientation());
+                    AppLog.write(PhotoViewerActivity.this,
+                            "Photo preview orientation left unchanged: metadata="
+                                    + imageInfo.getOrientation() + " raw="
+                                    + bitmap.getWidth() + "x" + bitmap.getHeight()
+                                    + " scale=CENTER_CROP");
                 } catch (Throwable error) {
                     message = "Photo preview unavailable: " + error.getMessage();
                     AppLog.writeException(PhotoViewerActivity.this,
@@ -213,18 +219,6 @@ public final class PhotoViewerActivity extends Activity {
         super.onPause();
     }
 
-    private static Bitmap orientPreview(Bitmap bitmap, int orientation) {
-        int degrees = orientation == 6 ? 90 : orientation == 3 ? 180
-                : orientation == 8 ? 270 : 0;
-        if (degrees == 0) return bitmap;
-
-        Matrix matrix = new Matrix();
-        matrix.postRotate(degrees);
-        Bitmap rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.getWidth(),
-                bitmap.getHeight(), matrix, true);
-        if (rotated != bitmap) bitmap.recycle();
-        return rotated;
-    }
 
     private void returnToCapture() {
         AppLog.write(this, "Photo preview closed; returning to shooting activity");

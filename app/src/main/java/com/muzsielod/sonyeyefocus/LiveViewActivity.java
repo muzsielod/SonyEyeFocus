@@ -105,6 +105,60 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         }
     }
 
+    /** Filters short-lived FaceInfo coordinate jitter without changing Sony detection. */
+    private static final class EyePointFilter {
+        private Point filtered;
+        private Point pendingJump;
+        private long lastAt;
+
+        synchronized Point update(Point raw, long now, float baseAlpha) {
+            if (raw == null) return copy(raw);
+            if (filtered == null || lastAt == 0L) {
+                filtered = copy(raw);
+                pendingJump = null;
+                lastAt = now;
+                return copy(filtered);
+            }
+            long elapsed = Math.max(1L, Math.min(500L, now - lastAt));
+            int dx = raw.x - filtered.x;
+            int dy = raw.y - filtered.y;
+            double distance = Math.sqrt((double) dx * dx + (double) dy * dy);
+            // Reject isolated coordinate spikes. Accept a genuine large movement only
+            // after the next FaceInfo sample confirms approximately the same location.
+            double jumpLimit = Math.max(115.0, 900.0 * elapsed / 1000.0);
+            if (distance > jumpLimit) {
+                if (pendingJump == null
+                        || Math.abs(raw.x - pendingJump.x) > 85
+                        || Math.abs(raw.y - pendingJump.y) > 85) {
+                    pendingJump = copy(raw);
+                    lastAt = now;
+                    return copy(filtered);
+                }
+                filtered = copy(raw);
+                pendingJump = null;
+                lastAt = now;
+                return copy(filtered);
+            }
+            pendingJump = null;
+            float alpha = baseAlpha;
+            if (distance > 55.0) alpha = Math.min(0.82f, alpha + 0.18f);
+            filtered.x += Math.round(dx * alpha);
+            filtered.y += Math.round(dy * alpha);
+            lastAt = now;
+            return copy(filtered);
+        }
+
+        synchronized void reset() {
+            filtered = null;
+            pendingJump = null;
+            lastAt = 0L;
+        }
+
+        private static Point copy(Point point) {
+            return point == null ? null : new Point(point.x, point.y);
+        }
+    }
+
     private final Handler handler = new Handler();
 
     private SurfaceView previewView;
@@ -181,6 +235,11 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private volatile Point rightEyePoint;
     private volatile Point leftEyeForSharpness;
     private volatile Point rightEyeForSharpness;
+    private final EyePointFilter leftEyeFilter = new EyePointFilter();
+    private final EyePointFilter rightEyeFilter = new EyePointFilter();
+    private int lastTrackedFaceId = -1;
+    private long lastTrackedFaceAt;
+    private boolean autoSelectedLeft = true;
     private final SharpnessMeter leftSharpness = new SharpnessMeter();
     private final SharpnessMeter rightSharpness = new SharpnessMeter();
     private long lastSharpnessSampleAt;
@@ -205,6 +264,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     stopHalfPressMagnification("Eye lost for " + eyeLossHoldSeconds + "s - full frame");
                 }
                 currentEye = null;
+                resetEyeTrackingFilters();
                 leftEyePoint = null;
                 rightEyePoint = null;
                 leftEyeForSharpness = null;
@@ -417,6 +477,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             photoReviewReturnPending = false;
             // Reacquire face/eye coordinates after photo review; remain in full-frame mode.
             currentEye = null;
+            resetEyeTrackingFilters();
             leftEyePoint = null;
             rightEyePoint = null;
             lastEyeSeenAt = 0L;
@@ -1056,6 +1117,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         if (faces == null || faces.length == 0) return;
 
         FaceInfo best = null;
+        FaceInfo previous = null;
         long bestArea = -1;
         int bestScore = Integer.MIN_VALUE;
         for (int i = 0; i < faces.length; i++) {
@@ -1065,23 +1127,39 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             if (face.rect != null) {
                 area = (long) Math.max(0, face.rect.width()) * (long) Math.max(0, face.rect.height());
             }
+            if (lastTrackedFaceId >= 0 && face.id == lastTrackedFaceId) previous = face;
             if (best == null || face.score > bestScore || (face.score == bestScore && area > bestArea)) {
                 best = face;
                 bestScore = face.score;
                 bestArea = area;
             }
         }
+        // Keep the currently tracked subject through small confidence fluctuations.
+        // Switch only when that face disappears, or another face is clearly stronger.
+        long now = SystemClock.uptimeMillis();
+        if (previous != null && now - lastTrackedFaceAt < 900L
+                && (best == null || previous.score >= bestScore - 12)) {
+            best = previous;
+        }
         if (best == null) return;
+        lastTrackedFaceId = best.id;
+        lastTrackedFaceAt = now;
 
-        leftEyePoint = normalizePoint(best.leftEye);
-        rightEyePoint = normalizePoint(best.rightEye);
-        leftEyeForSharpness = copyPoint(leftEyePoint);
-        rightEyeForSharpness = copyPoint(rightEyePoint);
+        Point rawLeft = normalizePoint(best.leftEye);
+        Point rawRight = normalizePoint(best.rightEye);
+        float alpha = sensitivity == EyeFocusSettings.SENS_LOW ? 0.24f
+                : (sensitivity == EyeFocusSettings.SENS_HIGH ? 0.58f : 0.40f);
+        Point filteredLeft = leftEyeFilter.update(rawLeft, now, alpha);
+        Point filteredRight = rightEyeFilter.update(rawRight, now, alpha);
+        leftEyePoint = filteredLeft;
+        rightEyePoint = filteredRight;
+        // Keep sharpness sampling at the same filtered eye anchors used by the UI.
+        leftEyeForSharpness = copyPoint(filteredLeft);
+        rightEyeForSharpness = copyPoint(filteredRight);
         Point eye = selectEye(best);
         if (eye == null) {
             updateEyeOverlay();
             updateStatus("Face found, but eye coordinates are unavailable");
-            long now = SystemClock.uptimeMillis();
             if (now - lastEyeLogAt > 2000L) {
                 lastEyeLogAt = now;
                 AppLog.write(this, "Face has no usable eye points. id=" + best.id
@@ -1095,30 +1173,30 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         if (!halfPressMagnificationEnabled || halfShutterHeld) {
             updateEyeMagnification(currentEye);
         }
-        lastEyeSeenAt = SystemClock.uptimeMillis();
+        lastEyeSeenAt = now;
         updateEyeOverlay();
         if (Math.abs(eye.x - lastEyeX) > 80 || Math.abs(eye.y - lastEyeY) > 80
                 || lastEyeX == Integer.MIN_VALUE || lastEyeY == Integer.MIN_VALUE) {
             lastEyeX = eye.x;
             lastEyeY = eye.y;
-            if (lastEyeSeenAt - lastEyeLogAt > 1500L) {
-                lastEyeLogAt = lastEyeSeenAt;
+            if (now - lastEyeLogAt > 1500L) {
+                lastEyeLogAt = now;
                 String pose = best.faceAngle == null ? "unknown"
                         : "angle=" + best.faceAngle.angle + ",yaw=" + best.faceAngle.yaw;
-                AppLog.write(this, "Eye geometry target=(" + eye.x + "," + eye.y + ")"
-                        + " faceId=" + best.id + " rect=" + best.rect
-                        + " leftEye=" + best.leftEye + " rightEye=" + best.rightEye
-                        + " pose={" + pose + "} preview=" + previewWidth + "x" + previewHeight
-                        + " overlay=" + (eyeOverlay == null ? "unmeasured"
-                            : eyeOverlay.getWidth() + "x" + eyeOverlay.getHeight()));
+                AppLog.write(this, "Eye tracking raw=("
+                        + (rawLeft == null ? "null" : rawLeft.x + "," + rawLeft.y) + ";"
+                        + (rawRight == null ? "null" : rawRight.x + "," + rawRight.y) + ")"
+                        + " filtered=(" + eye.x + "," + eye.y + ")"
+                        + " faceId=" + best.id + " score=" + best.score
+                        + " rect=" + best.rect + " pose={" + pose + "}"
+                        + " preview=" + previewWidth + "x" + previewHeight);
             }
         }
-
     }
 
     private Point selectEye(FaceInfo face) {
-        Point left = normalizePoint(face.leftEye);
-        Point right = normalizePoint(face.rightEye);
+        Point left = leftEyePoint;
+        Point right = rightEyePoint;
 
         if (eyeSelection == EyeFocusSettings.EYE_LEFT) {
             return left != null ? left : right;
@@ -1129,10 +1207,16 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         if (left == null) return right;
         if (right == null) return left;
 
-        // AUTO selects the eye nearer the centre of the frame. This avoids jumping between eyes.
+        // AUTO prefers the eye nearer frame centre, but requires a clear margin
+        // before switching sides so tiny coordinate noise cannot alternate eyes.
         long leftDistance = (long) left.x * left.x + (long) left.y * left.y;
         long rightDistance = (long) right.x * right.x + (long) right.y * right.y;
-        return leftDistance <= rightDistance ? left : right;
+        if (autoSelectedLeft) {
+            if (rightDistance + 3600L < leftDistance) autoSelectedLeft = false;
+        } else if (leftDistance + 3600L < rightDistance) {
+            autoSelectedLeft = true;
+        }
+        return autoSelectedLeft ? left : right;
     }
 
     private Point normalizePoint(Point source) {
@@ -1475,10 +1559,20 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         capturing = false;
         clearMagnificationState();
         currentEye = null;
+        resetEyeTrackingFilters();
         leftEyePoint = rightEyePoint = null;
         leftSharpness.reset();
         rightSharpness.reset();
         updateEyeOverlay();
+    }
+
+    private void resetEyeTrackingFilters() {
+        leftEyeFilter.reset();
+        rightEyeFilter.reset();
+        lastTrackedFaceId = -1;
+        lastTrackedFaceAt = 0L;
+        autoSelectedLeft = true;
+        smoothedMagnificationEye = null;
     }
 
     private static Point copyPoint(Point point) {
