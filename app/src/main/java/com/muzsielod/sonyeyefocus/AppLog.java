@@ -103,7 +103,7 @@ final class AppLog {
             scheduleDrainLocked(true);
         }
 
-        if (!flushPending(app)) {
+        if (!flushPending(app) || !syncActiveLog(app)) {
             synchronized (QUEUE_LOCK) {
                 stopping = false;
                 QUEUE_LOCK.notifyAll();
@@ -618,6 +618,14 @@ final class AppLog {
             }
             return "EXPORT FAILED: shared and private diagnostic log files could not be synced; "
                     + "storageState=" + Environment.getExternalStorageState();
+        }
+    }
+
+    /** Fsync the active shared log, or the private fallback if shared storage failed. */
+    private static boolean syncActiveLog(Context context) {
+        synchronized (FILE_LOCK) {
+            File file = externalStorageWriteFailed ? getPrivateFile(context) : getExternalFile();
+            return syncFile(file) != null;
         }
     }
 
