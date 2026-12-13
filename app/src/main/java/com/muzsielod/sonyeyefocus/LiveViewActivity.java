@@ -1127,7 +1127,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             if (face.rect != null) {
                 area = (long) Math.max(0, face.rect.width()) * (long) Math.max(0, face.rect.height());
             }
-            if (face.id == lastTrackedFaceId) previous = face;
+            if (lastTrackedFaceId >= 0 && face.id == lastTrackedFaceId) previous = face;
             if (best == null || face.score > bestScore || (face.score == bestScore && area > bestArea)) {
                 best = face;
                 bestScore = face.score;
