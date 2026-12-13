@@ -12,6 +12,7 @@ final class EyeFocusSettings {
     static final String SENSITIVITY = "tracking_sensitivity";
     static final String EYE_LOSS_HOLD = "eye_loss_hold_seconds";
     static final String MIN_AUTO_ISO_SHUTTER = "min_auto_iso_shutter_denominator";
+    static final String SUBJECT_LOCK = "subject_lock";
 
     static final int EYE_AUTO = 0;
     static final int EYE_LEFT = 1;
@@ -33,6 +34,14 @@ final class EyeFocusSettings {
 
     static SharedPreferences prefs(Context context) {
         return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    static boolean subjectLock(Context context) {
+        return prefs(context).getBoolean(SUBJECT_LOCK, false);
+    }
+
+    static void setSubjectLock(Context context, boolean value) {
+        prefs(context).edit().putBoolean(SUBJECT_LOCK, value).commit();
     }
 
     static boolean halfPressMagnification(Context context) {

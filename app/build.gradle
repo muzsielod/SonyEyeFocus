@@ -8,8 +8,8 @@ android {
         applicationId "com.muzsielod.sonyeyefocus"
         minSdkVersion 10
         targetSdkVersion 10
-        versionCode 28
-        versionName "0.9.17-preview-eye-stability-landscape-review"
+        versionCode 31
+        versionName "0.9.20-magnification-callback-recovery"
     }
 
     compileOptions {

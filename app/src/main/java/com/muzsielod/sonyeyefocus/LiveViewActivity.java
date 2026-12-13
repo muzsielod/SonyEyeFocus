@@ -161,6 +161,61 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     private final Handler handler = new Handler();
 
+    // Keep at most one pending face update. New Sony callbacks replace older
+    // pending data while the main thread is busy, avoiding a stale callback backlog.
+    private final Object faceUpdateLock = new Object();
+    private FaceInfo[] latestPendingFaces;
+    private boolean hasPendingFaceUpdate;
+    private boolean faceProcessorQueued;
+    private boolean performanceSessionStarted;
+
+    private final Runnable faceProcessor = new Runnable() {
+        public void run() {
+            FaceInfo[] latest;
+            synchronized (faceUpdateLock) {
+                if (!hasPendingFaceUpdate) {
+                    faceProcessorQueued = false;
+                    return;
+                }
+                latest = latestPendingFaces;
+                latestPendingFaces = null;
+                hasPendingFaceUpdate = false;
+            }
+            long startedAt = SystemClock.uptimeMillis();
+            processFaces(latest);
+            PerformanceMonitor.recordFaceProcessed(
+                    SystemClock.uptimeMillis() - startedAt);
+            synchronized (faceUpdateLock) {
+                if (hasPendingFaceUpdate) {
+                    handler.post(this);
+                } else {
+                    faceProcessorQueued = false;
+                }
+            }
+        }
+    };
+
+    private void queueFaceUpdate(FaceInfo[] faces) {
+        synchronized (faceUpdateLock) {
+            if (hasPendingFaceUpdate) PerformanceMonitor.recordFaceCoalesced();
+            latestPendingFaces = faces == null ? null : (FaceInfo[]) faces.clone();
+            hasPendingFaceUpdate = true;
+            if (!faceProcessorQueued) {
+                faceProcessorQueued = true;
+                if (!handler.post(faceProcessor)) faceProcessorQueued = false;
+            }
+        }
+    }
+
+    private void clearPendingFaceUpdates() {
+        synchronized (faceUpdateLock) {
+            latestPendingFaces = null;
+            hasPendingFaceUpdate = false;
+            faceProcessorQueued = false;
+            handler.removeCallbacks(faceProcessor);
+        }
+    }
+
     private SurfaceView previewView;
     private SurfaceHolder surfaceHolder;
     private TextView statusView;
@@ -178,6 +233,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private boolean polledHalfShutterPressed;
     private boolean magnified;
     private boolean magnificationRequestPending;
+    private Runnable magnificationRequestTimeout;
+    private int magnificationRequestSequence;
     private int magnificationChoice;
     private int selectedMagnificationLevel = -1;
     private int magnificationFactor = 100;
@@ -197,6 +254,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private boolean capturing;
     private boolean shutterSequenceActive;
     private boolean shutterHeld;
+    private boolean nativeDirectShutterEnabled;
+    private int nativeDirectShutterCallbackCount;
     private boolean exitConfirmationShowing;
     private boolean exitConfirmed;
     private boolean deletePressed;
@@ -215,6 +274,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     private int eyeSelection;
     private int sensitivity;
+    private boolean subjectLockEnabled;
+    private int lockedSubjectFaceId = -1;
+    private long lockedSubjectLastSeenAt;
 
     private int previewWidth = 0;
     private int previewHeight = 0;
@@ -290,6 +352,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             if (!resumed || cameraMenuOpen || !previewStarted || !previewLumaSupported || data == null
                     || previewWidth < 32 || previewHeight < 32) return;
             long now = SystemClock.uptimeMillis();
+            PerformanceMonitor.recordAndroidPreviewFrame(now);
             if (!previewCallbackSeen) {
                 previewCallbackSeen = true;
                 AppLog.write(LiveViewActivity.this, "First luminance preview callback received: "
@@ -337,9 +400,43 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             new CameraEx.FaceDetectionListener() {
         public void onFaceDetected(final FaceInfo[] faces, CameraEx source) {
             if (source != cameraEx || !resumed) return;
+            PerformanceMonitor.recordFaceCallback(SystemClock.uptimeMillis());
+            queueFaceUpdate(faces);
+        }
+    };
+
+    // The camera handles physical S2 presses in native direct-shutter mode. The
+    // listener acknowledges completed frames but deliberately does not restart
+    // preview: the camera's own drive mode controls the burst while S2 is held.
+    private final CameraEx.ShutterListener nativeDirectShutterListener =
+            new CameraEx.ShutterListener() {
+        public void onShutter(final int status, final CameraEx source) {
+            if (source != cameraEx) return;
             handler.post(new Runnable() {
                 public void run() {
-                    processFaces(faces);
+                    if (source != cameraEx || !nativeDirectShutterEnabled) return;
+                    nativeDirectShutterCallbackCount++;
+                    if (status == 0) {
+                        if (nativeDirectShutterCallbackCount == 1
+                                || nativeDirectShutterCallbackCount % 10 == 0) {
+                            AppLog.write(LiveViewActivity.this,
+                                    "Native direct-shutter frame completed: #"
+                                    + nativeDirectShutterCallbackCount);
+                        }
+                    } else {
+                        AppLog.write(LiveViewActivity.this,
+                                "Native direct-shutter callback status=" + status
+                                + " after " + nativeDirectShutterCallbackCount + " successful frames");
+                    }
+                    try {
+                        source.cancelTakePicture();
+                    } catch (Throwable error) {
+                        AppLog.writeException(LiveViewActivity.this,
+                                "Native direct-shutter capture cleanup failed", error);
+                    }
+                    if (!shutterHeld && shutterSequenceActive) {
+                        scheduleNativeDirectShutterTrackingResume();
+                    }
                 }
             });
         }
@@ -354,9 +451,15 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     if (source != cameraEx) return;
                     if (enabled && ((halfPressMagnificationEnabled && !halfShutterHeld)
                             || capturing || shutterSequenceActive || cameraMenuOpen)) {
+                        AppLog.write(LiveViewActivity.this,
+                                "Ignoring late magnification-on callback because its trigger is no longer active");
                         try { source.stopPreviewMagnification(); } catch (Throwable ignored) {}
                         clearMagnificationState();
                         return;
+                    }
+                    cancelMagnificationRequestTimeout();
+                    if (magnificationRequestPending) {
+                        PerformanceMonitor.recordMagnificationCallback(SystemClock.uptimeMillis());
                     }
                     magnificationRequestPending = false;
                     magnified = enabled;
@@ -422,6 +525,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         eyeSelection = EyeFocusSettings.eyeSelection(this);
         sensitivity = EyeFocusSettings.sensitivity(this);
         eyeLossHoldSeconds = EyeFocusSettings.eyeLossHoldSeconds(this);
+        subjectLockEnabled = EyeFocusSettings.subjectLock(this);
+        lockedSubjectFaceId = -1;
+        lockedSubjectLastSeenAt = 0L;
         AppLog.write(this, "Detection backend: Sony CameraEx human face detection only; software pet detection removed");
 
         FrameLayout root = new FrameLayout(this);
@@ -462,6 +568,10 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     protected void onResume() {
         super.onResume();
         resumed = true;
+        if (!performanceSessionStarted) {
+            PerformanceMonitor.reset();
+            performanceSessionStarted = true;
+        }
         SonyAppInfo.notifyShooting(this);
         photoViewerOpening = false;
         cameraMenuOpen = false;
@@ -563,6 +673,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             normalCamera = cameraEx.getNormalCamera();
             if (normalCamera == null) throw new IllegalStateException("getNormalCamera returned null");
             disableCameraAutoReview();
+            enableNativeDirectShutter();
 
             Camera.Parameters parameters = normalCamera.getParameters();
             Camera.Size size = parameters.getPreviewSize();
@@ -591,6 +702,93 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             updateStatus("Camera initialization failed: " + error.getClass().getSimpleName()
                     + "  |  See diagnostics");
         }
+    }
+
+    /**
+     * Use the camera's own direct-shutter path when this firmware exposes it.
+     * This lets native Single/Continuous drive modes control their capture cadence
+     * instead of restarting Android preview between every exposure. If the API
+     * is unavailable on a body/firmware, the existing capture loop remains active.
+     */
+    private void enableNativeDirectShutter() {
+        if (cameraEx == null) return;
+        try {
+            cameraEx.setShutterListener(nativeDirectShutterListener);
+            cameraEx.startDirectShutter();
+            nativeDirectShutterEnabled = true;
+            nativeDirectShutterCallbackCount = 0;
+            AppLog.write(this,
+                    "CameraEx native direct-shutter mode enabled; physical S2 is delegated to camera drive mode");
+        } catch (Throwable error) {
+            nativeDirectShutterEnabled = false;
+            try { cameraEx.setShutterListener(null); } catch (Throwable ignored) {}
+            AppLog.write(this,
+                    "CameraEx native direct-shutter mode unavailable; using EyeFocus managed capture loop: "
+                    + error);
+        }
+    }
+
+    /** Pause tracking work before handing S2 to the camera's native shutter handler. */
+    private void beginNativeDirectShutterSequence() {
+        shutterHeld = true;
+        shutterSequenceActive = true;
+        nativeDirectShutterCallbackCount = 0;
+        handler.removeCallbacks(resumeNativeDirectShutterTracking);
+        handler.removeCallbacks(captureKeyMonitor);
+        handler.postDelayed(captureKeyMonitor, 80L);
+
+        if (subjectLockEnabled && eyeLossHoldSeconds == 0) {
+            AppLog.write(this,
+                    "Unlimited subject lock released by shutter; reacquiring subject after burst");
+            resetEyeTrackingFilters();
+            currentEye = null;
+            leftEyePoint = rightEyePoint = null;
+            leftEyeForSharpness = rightEyeForSharpness = null;
+            lastEyeSeenAt = 0L;
+            leftSharpness.reset();
+            rightSharpness.reset();
+        }
+
+        AppLog.write(this,
+                "Physical S2 pressed; native direct-shutter burst active, face tracking paused");
+        stopHalfPressMagnification("Native direct-shutter burst");
+        handler.removeCallbacks(previewSequenceFallback);
+        if (previewSequenceRestart != null) {
+            handler.removeCallbacks(previewSequenceRestart);
+            previewSequenceRestart = null;
+        }
+        clearPendingFaceUpdates();
+        stopSonyPreviewReader();
+        try {
+            if (normalCamera != null) normalCamera.setPreviewCallback(null);
+        } catch (Throwable error) {
+            AppLog.write(this, "Could not pause preview analysis during native burst: " + error);
+        }
+        try {
+            if (faceDetectionStarted && cameraEx != null) cameraEx.stopFaceDetection();
+        } catch (Throwable error) {
+            AppLog.write(this, "Could not pause face detection during native burst: " + error);
+        } finally {
+            faceDetectionStarted = false;
+        }
+    }
+
+    private final Runnable resumeNativeDirectShutterTracking = new Runnable() {
+        public void run() {
+            if (!resumed || !nativeDirectShutterEnabled || shutterHeld) return;
+            shutterSequenceActive = false;
+            AppLog.write(LiveViewActivity.this,
+                    "Native direct-shutter burst ended; restarting face/eye tracking");
+            resumePreviewTracking();
+            updateStatus("Live view - face tracking resumed after shutter release");
+        }
+    };
+
+    private void scheduleNativeDirectShutterTrackingResume() {
+        handler.removeCallbacks(resumeNativeDirectShutterTracking);
+        // A final exposure callback can arrive just after the physical key-up.
+        // Wait briefly after the most recent callback before restarting detection.
+        handler.postDelayed(resumeNativeDirectShutterTracking, 300L);
     }
 
     /** Discover native preview magnification levels for automatic or half-press-only tracking. */
@@ -1031,6 +1229,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     private void processSonyPreviewBitmap(Bitmap bitmap, boolean firstFrame) {
         long now = SystemClock.uptimeMillis();
+        PerformanceMonitor.recordSonyPreviewFrame(now);
         Point left = copyPoint(leftEyeForSharpness);
         Point right = copyPoint(rightEyeForSharpness);
         boolean transitioned = false;
@@ -1112,12 +1311,30 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         return text.length() == 1 ? "0" + text : text;
     }
 
+    private boolean subjectLockExpired(long now) {
+        if (eyeLossHoldSeconds == 0) return false;
+        long lastSeen = Math.max(lockedSubjectLastSeenAt, lastEyeSeenAt);
+        return lastSeen > 0L && now - lastSeen > eyeLossHoldSeconds * 1000L;
+    }
+
     private void processFaces(FaceInfo[] faces) {
         if (!resumed || cameraMenuOpen || cameraEx == null || capturing || shutterSequenceActive) return;
-        if (faces == null || faces.length == 0) return;
+        long now = SystemClock.uptimeMillis();
+
+        if (faces == null || faces.length == 0) {
+            if (subjectLockEnabled && lockedSubjectFaceId >= 0
+                    && !subjectLockExpired(now)) return;
+            if (lockedSubjectFaceId >= 0) {
+                AppLog.write(this, "Subject lock released: locked face no longer detected");
+                lockedSubjectFaceId = -1;
+                lockedSubjectLastSeenAt = 0L;
+            }
+            return;
+        }
 
         FaceInfo best = null;
         FaceInfo previous = null;
+        FaceInfo locked = null;
         long bestArea = -1;
         int bestScore = Integer.MIN_VALUE;
         for (int i = 0; i < faces.length; i++) {
@@ -1128,20 +1345,46 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 area = (long) Math.max(0, face.rect.width()) * (long) Math.max(0, face.rect.height());
             }
             if (lastTrackedFaceId >= 0 && face.id == lastTrackedFaceId) previous = face;
+            if (subjectLockEnabled && lockedSubjectFaceId >= 0
+                    && face.id == lockedSubjectFaceId) locked = face;
             if (best == null || face.score > bestScore || (face.score == bestScore && area > bestArea)) {
                 best = face;
                 bestScore = face.score;
                 bestArea = area;
             }
         }
-        // Keep the currently tracked subject through small confidence fluctuations.
-        // Switch only when that face disappears, or another face is clearly stronger.
-        long now = SystemClock.uptimeMillis();
-        if (previous != null && now - lastTrackedFaceAt < 900L
-                && (best == null || previous.score >= bestScore - 12)) {
+
+        if (subjectLockEnabled && lockedSubjectFaceId >= 0) {
+            if (locked != null) {
+                // An explicitly locked subject wins even if another face scores higher.
+                best = locked;
+                lockedSubjectLastSeenAt = now;
+            } else if (!subjectLockExpired(now)) {
+                // Do not jump to a different person during the configured hold interval.
+                return;
+            } else {
+                AppLog.write(this, "Subject lock expired after "
+                        + eyeLossHoldSeconds + "s; acquiring the strongest available face");
+                lockedSubjectFaceId = -1;
+                lockedSubjectLastSeenAt = 0L;
+            }
+        }
+
+        // Without an active subject lock, retain the previous subject through small
+        // confidence fluctuations, as before this optional feature was introduced.
+        if (best != null && (!subjectLockEnabled || lockedSubjectFaceId < 0)
+                && previous != null && now - lastTrackedFaceAt < 900L
+                && previous.score >= bestScore - 12) {
             best = previous;
         }
         if (best == null) return;
+
+        if (subjectLockEnabled && lockedSubjectFaceId < 0 && best.id >= 0) {
+            lockedSubjectFaceId = best.id;
+            lockedSubjectLastSeenAt = now;
+            AppLog.write(this, "Subject lock acquired: FaceInfo id=" + lockedSubjectFaceId);
+        }
+
         lastTrackedFaceId = best.id;
         lastTrackedFaceAt = now;
 
@@ -1188,6 +1431,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                         + (rawRight == null ? "null" : rawRight.x + "," + rawRight.y) + ")"
                         + " filtered=(" + eye.x + "," + eye.y + ")"
                         + " faceId=" + best.id + " score=" + best.score
+                        + " subjectLock=" + (subjectLockEnabled ? lockedSubjectFaceId : -1)
                         + " rect=" + best.rect + " pose={" + pose + "}"
                         + " preview=" + previewWidth + "x" + previewHeight);
             }
@@ -1238,6 +1482,17 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private void capture() {
         if (cameraEx == null || normalCamera == null || capturing || !previewStarted) return;
         logExposureState("capture start");
+        PerformanceMonitor.recordCaptureStarted(SystemClock.uptimeMillis());
+        if (subjectLockEnabled && eyeLossHoldSeconds == 0) {
+            AppLog.write(this, "Unlimited subject lock released by shutter; reacquiring subject after capture");
+            resetEyeTrackingFilters();
+            currentEye = null;
+            leftEyePoint = rightEyePoint = null;
+            leftEyeForSharpness = rightEyeForSharpness = null;
+            lastEyeSeenAt = 0L;
+            leftSharpness.reset();
+            rightSharpness.reset();
+        }
         capturing = true;
         final int captureId = ++captureRequestSequence;
         if (previewSequenceRestart != null) {
@@ -1274,6 +1529,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                             : (previewLumaSupported ? sharpnessPreviewCallback : null));
                     captureCamera.startPreview();
                     previewStarted = true;
+                    PerformanceMonitor.recordPreviewRestored(SystemClock.uptimeMillis());
                     if (shutterSequenceActive) {
                         nextCaptureAllowedAt = SystemClock.uptimeMillis()
                                 + SHUTTER_PREVIEW_SETTLE_MS;
@@ -1382,6 +1638,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                                 : (previewLumaSupported ? sharpnessPreviewCallback : null));
                         captureCamera.startPreview();
                         previewStarted = true;
+                        PerformanceMonitor.recordPreviewRestored(SystemClock.uptimeMillis());
                         if (shutterSequenceActive) {
                             nextCaptureAllowedAt = SystemClock.uptimeMillis()
                                     + SHUTTER_PREVIEW_SETTLE_MS;
@@ -1501,6 +1758,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     private void releaseCamera() {
         handler.removeCallbacks(previewSequenceFallback);
+        handler.removeCallbacks(resumeNativeDirectShutterTracking);
+        nativeDirectShutterEnabled = false;
+        clearPendingFaceUpdates();
         captureRequestSequence++;
         if (nextShutterCapture != null) handler.removeCallbacks(nextShutterCapture);
         nextShutterCapture = null;
@@ -1510,6 +1770,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         queuedShutterPresses = 0;
         if (magnificationStopTimeout != null) handler.removeCallbacks(magnificationStopTimeout);
         magnificationStopTimeout = null;
+        cancelMagnificationRequestTimeout();
         pendingCaptureAfterMagnificationStop = null;
         stopSonyPreviewReader();
         if (cameraEx != null) {
@@ -1572,6 +1833,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         lastTrackedFaceId = -1;
         lastTrackedFaceAt = 0L;
         autoSelectedLeft = true;
+        lockedSubjectFaceId = -1;
+        lockedSubjectLastSeenAt = 0L;
         smoothedMagnificationEye = null;
     }
 
@@ -1614,6 +1877,13 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     /** Android callback fallback; CameraSequence is preferred on bodies that omit this callback. */
     private int calculateSharpness(byte[] frame, Point eye) {
+        long startedAt = SystemClock.uptimeMillis();
+        int result = calculateSharpnessInternal(frame, eye);
+        PerformanceMonitor.recordSharpnessCalculation(SystemClock.uptimeMillis() - startedAt);
+        return result;
+    }
+
+    private int calculateSharpnessInternal(byte[] frame, Point eye) {
         int width = previewWidth;
         int height = previewHeight;
         if (width < 32 || height < 32 || frame == null || eye == null) return -1;
@@ -1661,6 +1931,13 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private int calculateSharpness(Bitmap frame, Point eye) {
+        long startedAt = SystemClock.uptimeMillis();
+        int result = calculateSharpnessInternal(frame, eye);
+        PerformanceMonitor.recordSharpnessCalculation(SystemClock.uptimeMillis() - startedAt);
+        return result;
+    }
+
+    private int calculateSharpnessInternal(Bitmap frame, Point eye) {
         if (frame == null || eye == null) return -1;
         int width = frame.getWidth();
         int height = frame.getHeight();
@@ -1838,6 +2115,44 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 smoothedMagnificationEye.y);
     }
 
+    private static final long MAGNIFICATION_CALLBACK_TIMEOUT_MS = 1000L;
+
+    private void cancelMagnificationRequestTimeout() {
+        magnificationRequestSequence++;
+        if (magnificationRequestTimeout != null) {
+            handler.removeCallbacks(magnificationRequestTimeout);
+            magnificationRequestTimeout = null;
+        }
+    }
+
+    private void scheduleMagnificationRequestTimeout() {
+        cancelMagnificationRequestTimeout();
+        final int requestId = magnificationRequestSequence;
+        magnificationRequestTimeout = new Runnable() {
+            public void run() {
+                if (requestId != magnificationRequestSequence
+                        || !magnificationRequestPending) return;
+                magnificationRequestTimeout = null;
+                magnificationRequestPending = false;
+                magnified = false;
+                magnificationFactor = 100;
+                selectedMagnificationLevel = -1;
+                magnificationEye = null;
+                lastMagnifierUpdateAt = 0L;
+                smoothedMagnificationEye = null;
+                AppLog.write(LiveViewActivity.this,
+                        "Native magnification callback timed out after "
+                        + MAGNIFICATION_CALLBACK_TIMEOUT_MS
+                        + "ms; pending state cleared so eye tracking can retry");
+                // Do not call stopPreviewMagnification here: the camera may have
+                // applied the request but lost only the callback. A fresh eye update
+                // can safely reassert the requested level/centre.
+            }
+        };
+        handler.postDelayed(magnificationRequestTimeout,
+                MAGNIFICATION_CALLBACK_TIMEOUT_MS);
+    }
+
     private void setMagnificationAtLevel(int level, int x, int y) {
         if (cameraEx == null || (halfPressMagnificationEnabled && !halfShutterHeld)
                 || capturing || shutterSequenceActive || cameraMenuOpen) return;
@@ -1848,7 +2163,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         try {
             cameraEx.setPreviewMagnification(level, new Pair<Integer, Integer>(
                     Integer.valueOf(nextX), Integer.valueOf(nextY)));
+            PerformanceMonitor.recordMagnificationRequest(SystemClock.uptimeMillis());
             magnificationRequestPending = true;
+            scheduleMagnificationRequestTimeout();
             selectedMagnificationLevel = level;
             magnificationFactor = factor;
             magnifierLimit = limit;
@@ -1867,6 +2184,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private void clearMagnificationState() {
+        cancelMagnificationRequestTimeout();
         magnified = false;
         magnificationRequestPending = false;
         magnificationFactor = 100;
@@ -1943,13 +2261,25 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         public void run() {
             if (!resumed || isFinishing()) return;
             if (shutterHeld && isScalarKeyKnownReleased(ScalarInput.ISV_KEY_S2)) {
-                shutterHeld = false;
-                AppLog.write(LiveViewActivity.this,
-                        "Shutter key-status polling detected release; continuous capture will stop");
+                handleShutterReleased("ScalarInput key-status polling");
             }
             if (shutterHeld) handler.postDelayed(this, 80L);
         }
     };
+
+    private void handleShutterReleased(String source) {
+        if (!shutterHeld && !shutterSequenceActive) return;
+        shutterHeld = false;
+        handler.removeCallbacks(captureKeyMonitor);
+        AppLog.write(this, "Physical shutter released via " + source
+                + "; ending continuous capture and returning to face tracking");
+        if (nativeDirectShutterEnabled) {
+            scheduleNativeDirectShutterTrackingResume();
+        } else {
+            shutterSequenceActive = false;
+            resumePreviewTracking();
+        }
+    }
 
     private final Runnable playbackKeyMonitor = new Runnable() {
         public void run() {
@@ -2014,6 +2344,16 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getAction() == KeyEvent.ACTION_DOWN
+                && isKey(event, ScalarInput.ISV_KEY_S2, KeyEvent.KEYCODE_CAMERA)
+                && nativeDirectShutterEnabled) {
+            // Record the press before forwarding it, then let Activity/firmware
+            // dispatch deliver the hardware S2 event to CameraEx DirectShutter.
+            if (event.getRepeatCount() == 0 && !shutterHeld) {
+                beginNativeDirectShutterSequence();
+            }
+            return super.dispatchKeyEvent(event);
+        }
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
             if (isKey(event, ScalarInput.ISV_KEY_MENU, KeyEvent.KEYCODE_MENU)
                     || isKey(event, ScalarInput.ISV_KEY_SK1, -1)
@@ -2037,12 +2377,10 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             return onKeyUp(event.getKeyCode(), event);
         } else if (event.getAction() == KeyEvent.ACTION_UP
                 && isKey(event, ScalarInput.ISV_KEY_S2, KeyEvent.KEYCODE_CAMERA)) {
-            shutterHeld = false;
-            handler.removeCallbacks(captureKeyMonitor);
-            shutterSequenceActive = false;
-            AppLog.write(this, "Shutter released; continuous capture will stop after the current frame");
-            resumePreviewTracking();
-            return true;
+            handleShutterReleased("Android key-up");
+            // In native direct-shutter mode, let the camera receive the physical
+            // key-up so its continuous-drive sequence terminates at the right time.
+            return nativeDirectShutterEnabled ? super.dispatchKeyEvent(event) : true;
         }
         return super.dispatchKeyEvent(event);
     }
@@ -2088,11 +2426,17 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             return true;
         }
         if (isKey(event, ScalarInput.ISV_KEY_S2, KeyEvent.KEYCODE_CAMERA)) {
+            if (nativeDirectShutterEnabled) {
+                if (event.getRepeatCount() == 0 && !shutterHeld) {
+                    beginNativeDirectShutterSequence();
+                }
+                return super.onKeyDown(keyCode, event);
+            }
             if (event.getRepeatCount() == 0) {
                 shutterHeld = true;
                 handler.removeCallbacks(captureKeyMonitor);
                 handler.postDelayed(captureKeyMonitor, 80L);
-                AppLog.write(this, "Shutter pressed; entering full-frame capture sequence");
+                AppLog.write(this, "Shutter pressed; entering EyeFocus-managed capture sequence");
                 requestShutterCapture();
             }
             return true;

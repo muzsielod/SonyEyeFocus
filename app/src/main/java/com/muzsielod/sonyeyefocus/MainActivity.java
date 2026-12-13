@@ -21,7 +21,7 @@ public final class MainActivity extends Activity {
     private static final long DELETE_LONG_PRESS_MS = 850L;
 
     private final Handler handler = new Handler();
-    private final TextView[] rows = new TextView[9];
+    private final TextView[] rows = new TextView[10];
     private LinearLayout menu;
     private ScrollView menuScroll;
     private TextView footer;
@@ -80,7 +80,7 @@ public final class MainActivity extends Activity {
         String[] labels = new String[] {
                 "START LIVE VIEW", "HALF-PRESS EYE MAGNIFIER", "MAGNIFICATION LEVEL",
                 "MIN SHUTTER SPEED", "EYE SELECTION", "TRACKING SENSITIVITY",
-                "EYE-LOSS HOLD TIME", "VIEW LAST PHOTO", "EXIT APP"
+                "EYE-LOSS HOLD TIME", "SUBJECT LOCK", "VIEW LAST PHOTO", "EXIT APP"
         };
         for (int i = 0; i < labels.length; i++) {
             TextView row = new TextView(this);
@@ -113,6 +113,7 @@ public final class MainActivity extends Activity {
             if (i == 4) value = "   " + EyeFocusSettings.eyeLabel(EyeFocusSettings.eyeSelection(this));
             if (i == 5) value = "   " + EyeFocusSettings.sensitivityLabel(EyeFocusSettings.sensitivity(this));
             if (i == 6) value = "   " + EyeFocusSettings.eyeLossHoldLabel(EyeFocusSettings.eyeLossHoldSeconds(this));
+            if (i == 7) value = EyeFocusSettings.subjectLock(this) ? "   ON" : "   OFF";
             String label;
             switch (i) {
                 case 0: label = "START LIVE VIEW"; break;
@@ -122,7 +123,8 @@ public final class MainActivity extends Activity {
                 case 4: label = "EYE SELECTION" + value; break;
                 case 5: label = "TRACKING SENSITIVITY" + value; break;
                 case 6: label = "EYE-LOSS HOLD TIME" + value; break;
-                case 7: label = "VIEW LAST PHOTO"; break;
+                case 7: label = "SUBJECT LOCK" + value; break;
+                case 8: label = "VIEW LAST PHOTO"; break;
                 default: label = "EXIT APP"; break;
             }
             rows[i].setText((i == selected ? "▶  " : "   ") + label);
@@ -176,6 +178,8 @@ public final class MainActivity extends Activity {
             }
             EyeFocusSettings.setEyeLossHoldSeconds(this,
                     holds[(index + direction + holds.length) % holds.length]);
+        } else if (selected == 7) {
+            EyeFocusSettings.setSubjectLock(this, !EyeFocusSettings.subjectLock(this));
         }
         renderMenu();
     }
@@ -183,9 +187,9 @@ public final class MainActivity extends Activity {
     private void activateSelected() {
         if (selected == 0) {
             startLiveView();
-        } else if (selected >= 1 && selected <= 6) {
+        } else if (selected >= 1 && selected <= 7) {
             changeSelected(1);
-        } else if (selected == 7) {
+        } else if (selected == 8) {
             openPhotoViewer(true);
         } else {
             confirmExit();
