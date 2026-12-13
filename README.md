@@ -10,7 +10,7 @@ The target camera is the original ILCE-7 running firmware 3.20 in the Sony PlayM
 - **Target firmware:** 3.20
 - **Runtime:** Sony PlayMemories / Scalar Android environment
 - **Installation:** PMCA-RE
-- **Current app version:** 0.9.24 (version code 35)
+- **Current app version:** 0.9.25 (version code 36)
 
 Compatibility with other camera models or firmware versions is not guaranteed.
 
@@ -103,20 +103,17 @@ The compact three-line status HUD shows the current state message, left/right sh
 
 Pressing the camera's **MENU** key opens the camera menu. EyeFocus hides its overlay and status HUD while the native menu is open, then restores them when the menu is closed.
 
-### Diagnostics and logging
+### Opt-in diagnostic logging
 
-- From the main menu, **long-press DELETE** (about 850 ms) to open the diagnostics screen.
-- Displays a diagnostic camera preview and reports preview configuration, focus mode, supported face-detection modes, and native magnification levels.
-- The full shutter key (S2) runs a short native magnification test; DELETE returns to the main menu.
-- Records application events, camera/runtime capabilities, face and eye callbacks, preview availability, sharpness-state changes, magnification callbacks, exposure state, and exceptions.
-- A process-wide logging subsystem starts from the Android Application class before the first Activity or camera preview opens; it does not depend on the diagnostics screen being open.
-- Routine log messages are placed in a bounded queue and written by a dedicated background thread, keeping file I/O off the camera/UI thread. If the HandlerThread cannot start, a dedicated fallback writer thread is used. Uncaught exceptions are flushed and synced before the previous Android crash handler is called.
-- The live log is written to **`/mnt/sdcard/SonyEye/log.txt`**. The first entry in each app process is a session header containing the app version, Android release/SDK, device manufacturer/model/product, process ID, storage state and project camera target. Each entry also includes its timestamp and originating thread.
-- If shared storage cannot be written, the logger switches to its private app-storage fallback and reports that path. The shared log is bounded and rotates to one previous file at about 1 MB.
-- The diagnostic screen includes last-session performance measurements: face callback rate, processed/coalesced updates, face-processing time, preview-frame rates, sharpness-calculation time, magnification callback latency, capture-to-preview recovery, and native direct-shutter burst/frame statistics.
-- Diagnostic face callbacks are coalesced to the newest pending result and the on-screen log is capped to a recent rolling window.
-- The shared diagnostic log rotates at about 1 MB, retaining one previous log plus the current log. Reads and exports include only a bounded recent tail from each file.
-- Press **ENTER** or tap **EXPORT LOG FILE (.TXT)** to flush and sync the continuously updated **`/mnt/sdcard/SonyEye/log.txt`** file. This avoids copying the live log over itself; the button confirms the exact path or reports the private fallback. Export/flush runs off the UI thread.
+- Logging is **completely OFF by default**, including ordinary events, warnings, exceptions, crash-log capture, the pending-entry queue, and the background writer.
+- Hold **DELETE for about 850 ms** in either the main menu or Live View to open a confirmation prompt. When logging is OFF, it asks **“Do you want to START logging?”**; when logging is ON, it asks **“Do you want to STOP logging?”**.
+- **YES is focused by default** for the camera's directional controls. Select **NO** or dismiss the dialog to leave the current logging state unchanged.
+- Starting a session enables detailed application, camera, face/eye tracking, preview, sharpness, magnification, exposure, shutter, performance, warning, and exception diagnostics. It creates the background writer and crash handler only after the user confirms YES.
+- The live log is written to **`/mnt/sdcard/SonyEye/log.txt`**. Each session begins with a header containing the app version, Android release/SDK, device manufacturer/model/product, process ID, storage state and project camera target. Entries include elapsed time since boot and the originating thread.
+- New sessions append to the existing log rather than erasing it. The bounded log rotates at about 1 MB, retaining the current file and one previous file.
+- If shared storage cannot be written, the logger uses its private app-storage fallback. The selected path is shown in the start/stop confirmation result.
+- Stopping writes a session-end marker, flushes pending entries, and syncs the log before shutting down the writer thread and restoring the previous uncaught-exception handler. If the flush cannot be confirmed, logging remains active.
+- Logging automatically starts **OFF** after an application process restart. Exiting the app while a session is active also requests a final flush and stop.
 
 ## Main-menu settings
 
@@ -131,7 +128,6 @@ The menu provides:
 | TRACKING SENSITIVITY | LOW / MEDIUM / HIGH |
 | EYE-LOSS HOLD TIME | 3s / 4s / 5s / UNLIMITED (UNTIL SHUTTER) |
 | SUBJECT LOCK | OFF / ON (retain the first detected subject by FaceInfo ID) |
-| VERBOSE LOGGING | OFF / ON (errors and important events are always logged; ON adds detailed telemetry) |
 
 Application preferences are stored locally by Android SharedPreferences and remain saved between app sessions.
 
@@ -144,7 +140,7 @@ Application preferences are stored locally by Android SharedPreferences and rema
 - **ENTER:** activate the selected item.
 - **S1 / S2:** open Live View.
 - **PLAY:** open the latest-photo preview.
-- **DELETE held for about 850 ms:** open diagnostics.
+- **DELETE held for about 850 ms:** confirm START / STOP diagnostic logging (YES is the default selection).
 - **DELETE twice within one second:** request app exit and show the confirmation dialog.
 
 ### Live View
@@ -154,12 +150,6 @@ Application preferences are stored locally by Android SharedPreferences and rema
 - **Hold S2:** continue requesting frames.
 - **PLAY:** open the latest-photo preview.
 - **MENU:** show or hide the camera's native menu.
-
-### Diagnostics
-
-- **S2:** run the native preview-magnification test.
-- **ENTER:** display the current diagnostic-log path.
-- **DELETE:** return to the main menu.
 
 ## Build
 
