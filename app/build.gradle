@@ -8,8 +8,8 @@ android {
         applicationId "com.muzsielod.sonyeyefocus"
         minSdkVersion 10
         targetSdkVersion 10
-        versionCode 31
-        versionName "0.9.20-magnification-callback-recovery"
+        versionCode 32
+        versionName "0.9.21-camera-diagnostics-optimization"
     }
 
     compileOptions {
