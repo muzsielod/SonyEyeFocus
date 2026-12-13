@@ -10,7 +10,7 @@ The target camera is the original ILCE-7 running firmware 3.20 in the Sony PlayM
 - **Target firmware:** 3.20
 - **Runtime:** Sony PlayMemories / Scalar Android environment
 - **Installation:** PMCA-RE
-- **Current app version:** 0.9.32 (version code 43)
+- **Current app version:** 0.9.33 (version code 44)
 
 Compatibility with other camera models or firmware versions is not guaranteed.
 
@@ -38,6 +38,7 @@ Compatibility with other camera models or firmware versions is not guaranteed.
 - Eye markers clear after 600 ms without fresh eye coordinates, independently of the configurable 3–5 second magnification/subject hold. Missing eye points also reset the eye-position filters so a reacquired subject does not inherit stale coordinates.
 - When Sony supplies a face rectangle but temporarily omits both eye landmarks, native magnification can use the fresh face-rectangle centre as a temporary zoom target. This does not draw an eye marker; real eye coordinates take over as soon as they return. The fallback target expires 1.4 seconds after the last face detection.
 - Diagnostic log entries use local date/time with milliseconds and timezone when the A7 clock is set, followed by readable boot elapsed time (`HH:mm:ss.SSS`). If the camera clock is unset, entries are labelled `CLOCK-UNSET` and retain the readable boot elapsed time instead of showing an incorrect 1970 date. Private-storage fallback logs use the same format.
+- The temporary face-centre magnification target remains eligible for up to 2.2 seconds after the last face detection to bridge brief gaps in Sony eye metadata. S1 diagnostics report whether the request used an eye landmark, a face centre, or had no fresh target, including target age.
 - ScalarInput polling distinguishes an unavailable key status from a released key; an unavailable status is not interpreted as a release.
 - Native magnification levels and ratios are queried once per camera session and cached, keeping repeated face-tracking updates off the camera capability-query path.
 
