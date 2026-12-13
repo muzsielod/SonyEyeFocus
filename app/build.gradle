@@ -8,8 +8,8 @@ android {
         applicationId "com.muzsielod.sonyeyefocus"
         minSdkVersion 10
         targetSdkVersion 10
-        versionCode 36
-        versionName "0.9.25-opt-in-logging-sessions"
+        versionCode 37
+        versionName "0.9.26-half-press-event-priority"
     }
 
     compileOptions {
