@@ -113,7 +113,7 @@ final class PerformanceMonitor {
 
     static synchronized String summary() {
         StringBuilder text = new StringBuilder();
-        text.append("LIVE VIEW PERFORMANCE\n");
+        text.append("LAST LIVE VIEW PERFORMANCE (session averages)\n");
         text.append("Face callbacks: ").append(faceCallbacks)
                 .append(" (").append(rate(faceCallbacks, faceFirstAt, faceLastAt))
                 .append("/s), processed ").append(faceProcessed)
