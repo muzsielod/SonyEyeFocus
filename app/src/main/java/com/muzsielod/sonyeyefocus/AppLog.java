@@ -357,9 +357,10 @@ final class AppLog {
         if (!directory.isDirectory()) {
             return "EXPORT FAILED: destination is not a directory: " + directory.getAbsolutePath();
         }
-        if (!directory.canWrite()) {
-            return "EXPORT FAILED: destination is not writable: " + directory.getAbsolutePath();
-        }
+        // Do not rely on File.canWrite() here: older Scalar/Android external-storage
+        // mounts can report a false negative even when a direct write is permitted.
+        // FileOutputStream below is the authoritative test; its exception is reported
+        // together with the directory and mount state for camera-side diagnosis.
 
         File outputFile = new File(directory, "SonyEyeFocusLog.txt");
         FileOutputStream output = null;
@@ -370,7 +371,15 @@ final class AppLog {
             output.getFD().sync();
             return outputFile.getAbsolutePath();
         } catch (Exception error) {
-            return "EXPORT FAILED: cannot write " + outputFile.getAbsolutePath() + ": " + error;
+            File parent = outputFile.getParentFile();
+            return "EXPORT FAILED: cannot write " + outputFile.getAbsolutePath() + ": " + error
+                    + " [parentExists=" + (parent != null && parent.exists())
+                    + ", parentIsDirectory=" + (parent != null && parent.isDirectory())
+                    + ", parentCanRead=" + (parent != null && parent.canRead())
+                    + ", parentCanWrite=" + (parent != null && parent.canWrite())
+                    + ", targetExists=" + outputFile.exists()
+                    + ", targetCanWrite=" + outputFile.canWrite()
+                    + ", storageState=" + Environment.getExternalStorageState() + "]";
         } finally {
             if (output != null) try { output.close(); } catch (Exception ignored) {}
         }
