@@ -1,8 +1,6 @@
 package com.muzsielod.sonyeyefocus;
 
 import android.app.Activity;
-import android.content.Intent;
-import android.net.Uri;
 import android.graphics.Color;
 import android.hardware.Camera;
 import android.os.Bundle;
@@ -20,9 +18,6 @@ import android.widget.TextView;
 import android.view.View;
 import android.widget.Toast;
 
-import java.io.OutputStream;
-import java.io.IOException;
-
 import com.sony.scalar.hardware.CameraEx;
 import com.sony.scalar.meta.FaceInfo;
 import com.sony.scalar.sysutil.ScalarInput;
@@ -30,8 +25,16 @@ import com.sony.scalar.sysutil.ScalarInput;
 import java.util.List;
 
 public final class DiagnosticActivity extends Activity implements SurfaceHolder.Callback {
-    private static final int REQUEST_EXPORT_LOG = 4107;
+    private static final int MAX_VISIBLE_LOG_CHARS = 24000;
     private final Handler handler = new Handler();
+    private final Object faceUpdateLock = new Object();
+    private final StringBuilder visibleLog = new StringBuilder();
+    private FaceInfo[] latestPendingFaces;
+    private boolean hasPendingFaceUpdate;
+    private boolean faceProcessorQueued;
+    private long faceCallbackCount;
+    private long faceCoalescedCount;
+    private boolean exportInProgress;
 
     private SurfaceView previewView;
     private SurfaceHolder surfaceHolder;
@@ -95,35 +98,63 @@ public final class DiagnosticActivity extends Activity implements SurfaceHolder.
         }
     };
 
+    private final Runnable faceProcessor = new Runnable() {
+        public void run() {
+            final FaceInfo[] faces;
+            final long callbackNumber;
+            final long coalescedNumber;
+            synchronized (faceUpdateLock) {
+                if (!hasPendingFaceUpdate) {
+                    faceProcessorQueued = false;
+                    return;
+                }
+                faces = latestPendingFaces;
+                latestPendingFaces = null;
+                hasPendingFaceUpdate = false;
+                faceProcessorQueued = false;
+                callbackNumber = faceCallbackCount;
+                coalescedNumber = faceCoalescedCount;
+            }
+            callbacks++;
+            if (faces == null || faces.length == 0) {
+                if (System.currentTimeMillis() - lastNoFaceLog > 3000L) {
+                    lastNoFaceLog = System.currentTimeMillis();
+                    log("Face update #" + callbacks + "/" + callbackNumber
+                            + ": 0 faces; coalesced=" + coalescedNumber);
+                }
+                return;
+            }
+            facesSeen += faces.length;
+            if (System.currentTimeMillis() - lastFaceCallbackLog < 900L) return;
+            lastFaceCallbackLog = System.currentTimeMillis();
+            log("Face update #" + callbacks + "/" + callbackNumber + ": "
+                    + faces.length + " face(s); coalesced=" + coalescedNumber);
+            for (int i = 0; i < faces.length; i++) {
+                FaceInfo face = faces[i];
+                if (face == null) continue;
+                log("  face[" + i + "] id=" + face.id + " score=" + face.score
+                        + " rect=" + face.rect);
+                log("    leftEye=" + face.leftEye + " rightEye=" + face.rightEye);
+                log("    blink(left/right)=" + face.leftEyeBlink + "/" + face.rightEyeBlink
+                        + " angle=" + face.faceAngle);
+            }
+        }
+    };
+
     private final CameraEx.FaceDetectionListener faceListener =
             new CameraEx.FaceDetectionListener() {
-        public void onFaceDetected(final FaceInfo[] faces, CameraEx source) {
+        public void onFaceDetected(FaceInfo[] faces, CameraEx source) {
             if (source != cameraEx || !resumed) return;
-            handler.post(new Runnable() {
-                public void run() {
-                    callbacks++;
-                    if (faces == null || faces.length == 0) {
-                        if (System.currentTimeMillis() - lastNoFaceLog > 3000L) {
-                            lastNoFaceLog = System.currentTimeMillis();
-                            log("Face callback #" + callbacks + ": 0 faces");
-                        }
-                        return;
-                    }
-                    facesSeen += faces.length;
-                    if (System.currentTimeMillis() - lastFaceCallbackLog < 900L) return;
-                    lastFaceCallbackLog = System.currentTimeMillis();
-                    log("Face callback #" + callbacks + ": " + faces.length + " face(s)");
-                    for (int i = 0; i < faces.length; i++) {
-                        FaceInfo face = faces[i];
-                        if (face == null) continue;
-                        log("  face[" + i + "] id=" + face.id + " score=" + face.score
-                                + " rect=" + face.rect);
-                        log("    leftEye=" + face.leftEye + " rightEye=" + face.rightEye);
-                        log("    blink(left/right)=" + face.leftEyeBlink + "/" + face.rightEyeBlink
-                                + " angle=" + face.faceAngle);
-                    }
+            synchronized (faceUpdateLock) {
+                faceCallbackCount++;
+                if (hasPendingFaceUpdate) faceCoalescedCount++;
+                latestPendingFaces = faces == null ? null : (FaceInfo[]) faces.clone();
+                hasPendingFaceUpdate = true;
+                if (!faceProcessorQueued) {
+                    faceProcessorQueued = true;
+                    if (!handler.post(faceProcessor)) faceProcessorQueued = false;
                 }
-            });
+            }
         }
     };
 
@@ -158,7 +189,7 @@ public final class DiagnosticActivity extends Activity implements SurfaceHolder.
         export.setGravity(Gravity.CENTER);
         export.setPadding(12, 8, 12, 8);
         export.setBackgroundColor(Color.rgb(35, 75, 110));
-        export.setText("LOG FILE: /mnt/sdcard/LOG/log.txt");
+        export.setText("EXPORT LOG FILE (.TXT)");
         export.setFocusable(true);
         export.setClickable(true);
         export.setOnClickListener(new View.OnClickListener() {
@@ -186,11 +217,11 @@ public final class DiagnosticActivity extends Activity implements SurfaceHolder.
         footer.setTextColor(Color.LTGRAY);
         footer.setTextSize(12);
         footer.setPadding(12, 5, 12, 5);
-        footer.setText("ENTER: export .txt   S2: test magnification   DELETE: return\nLive diagnostic log: " + AppLog.filePath(this));
+        footer.setText("ENTER: export .txt to /mnt/sdcard/LOG/exports   S2: test magnification   DELETE: return\nLive diagnostic log: " + AppLog.filePath(this));
         root.addView(footer, new LinearLayout.LayoutParams(-1, 38));
 
         setContentView(root);
-        logView.setText(AppLog.readAll(this));
+        setVisibleLog(AppLog.readRecent(this, MAX_VISIBLE_LOG_CHARS));
         log("Diagnostic screen opened by long-pressing Delete in the main menu.");
         log("Android release=" + android.os.Build.VERSION.RELEASE
                 + " SDK=" + android.os.Build.VERSION.SDK_INT
@@ -214,6 +245,12 @@ public final class DiagnosticActivity extends Activity implements SurfaceHolder.
         resumed = false;
         handler.removeCallbacks(stopMagnificationTest);
         handler.removeCallbacks(performanceUpdater);
+        handler.removeCallbacks(faceProcessor);
+        synchronized (faceUpdateLock) {
+            latestPendingFaces = null;
+            hasPendingFaceUpdate = false;
+            faceProcessorQueued = false;
+        }
         releaseCamera();
         super.onPause();
     }
@@ -367,24 +404,73 @@ public final class DiagnosticActivity extends Activity implements SurfaceHolder.
 
 
     private void exportDiagnostics() {
-        String path = AppLog.filePath(this);
-        Toast.makeText(this, "Diagnostic log: " + path, Toast.LENGTH_LONG).show();
-        log("Diagnostic log location: " + path);
+        if (exportInProgress) {
+            Toast.makeText(this, "Log export is already running", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        exportInProgress = true;
+        Toast.makeText(this, "Exporting diagnostic log...", Toast.LENGTH_SHORT).show();
+        final android.content.Context appContext = getApplicationContext();
+        Thread exportThread = new Thread(new Runnable() {
+            public void run() {
+                final String result = AppLog.exportLog(appContext);
+                handler.post(new Runnable() {
+                    public void run() {
+                        exportInProgress = false;
+                        if (isFinishing()) return;
+                        if (result.startsWith("EXPORT FAILED:")) {
+                            Toast.makeText(DiagnosticActivity.this, result,
+                                    Toast.LENGTH_LONG).show();
+                            log(result);
+                        } else {
+                            Toast.makeText(DiagnosticActivity.this,
+                                    "Log exported to " + result, Toast.LENGTH_LONG).show();
+                            log("Diagnostic log exported: " + result);
+                        }
+                    }
+                });
+            }
+        }, "EyeFocusLogExport");
+        exportThread.setPriority(Thread.NORM_PRIORITY - 1);
+        exportThread.start();
+    }
+
+    private void setVisibleLog(String initialText) {
+        visibleLog.setLength(0);
+        if (initialText != null) visibleLog.append(initialText);
+        trimVisibleLog();
+        if (logView != null) logView.setText(visibleLog.toString());
+    }
+
+    private void appendVisibleLog(String line) {
+        if (logView == null) return;
+        visibleLog.append(line).append('\n');
+        trimVisibleLog();
+        logView.setText(visibleLog.toString());
+    }
+
+    private void trimVisibleLog() {
+        if (visibleLog.length() <= MAX_VISIBLE_LOG_CHARS) return;
+        int removeTo = visibleLog.length() - MAX_VISIBLE_LOG_CHARS;
+        int newline = visibleLog.indexOf("\n", removeTo);
+        if (newline >= 0 && newline + 1 < visibleLog.length()) removeTo = newline + 1;
+        visibleLog.delete(0, removeTo);
+        if (visibleLog.length() > MAX_VISIBLE_LOG_CHARS) {
+            visibleLog.delete(0, visibleLog.length() - MAX_VISIBLE_LOG_CHARS);
+        }
     }
 
     private void log(String message) {
         final String line = message;
         AppLog.write(this, message);
-        if (logView != null) {
-            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
-                logView.append(line + "\n");
-            } else {
-                handler.post(new Runnable() {
-                    public void run() {
-                        if (logView != null) logView.append(line + "\n");
-                    }
-                });
-            }
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            appendVisibleLog(line);
+        } else {
+            handler.post(new Runnable() {
+                public void run() {
+                    appendVisibleLog(line);
+                }
+            });
         }
     }
 
