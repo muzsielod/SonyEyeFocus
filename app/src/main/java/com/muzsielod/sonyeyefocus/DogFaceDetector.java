@@ -4,6 +4,7 @@ import android.content.res.AssetManager;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.Point;
 import android.graphics.Rect;
 
 import java.io.ByteArrayOutputStream;
@@ -24,14 +25,26 @@ final class DogFaceDetector {
     static final class FaceRegion {
         final Rect bounds;
         final int neighborCount;
+        final int imageWidth;
+        final int imageHeight;
 
-        FaceRegion(Rect rect, int neighbors) {
+        FaceRegion(Rect rect, int neighbors, int sourceWidth, int sourceHeight) {
             bounds = new Rect(rect);
             neighborCount = neighbors;
+            imageWidth = sourceWidth;
+            imageHeight = sourceHeight;
         }
 
         int centerX() { return bounds.centerX(); }
         int centerY() { return bounds.centerY(); }
+
+        Point centerCameraPoint() {
+            int x = clamp((int) Math.round(centerX() * 2000.0 / imageWidth - 1000.0),
+                    -1000, 1000);
+            int y = clamp((int) Math.round(centerY() * 2000.0 / imageHeight - 1000.0),
+                    -1000, 1000);
+            return new Point(x, y);
+        }
 
         boolean containsEyeCandidate(int x, int y) {
             int w = bounds.width();
@@ -244,7 +257,7 @@ final class DogFaceDetector {
                 * (sourceWidth / (double) targetWidth)), left + 1, sourceWidth);
         int bottom = clamp((int) Math.round(detected.bottom
                 * (sourceHeight / (double) targetHeight)), top + 1, sourceHeight);
-        return new FaceRegion(new Rect(left, top, right, bottom), best.hits);
+        return new FaceRegion(new Rect(left, top, right, bottom), best.hits, sourceWidth, sourceHeight);
     }
 
     private void ensureAnalysisBitmap(int width, int height) {
