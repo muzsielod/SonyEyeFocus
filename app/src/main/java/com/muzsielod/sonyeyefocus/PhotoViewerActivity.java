@@ -197,16 +197,16 @@ public final class PhotoViewerActivity extends Activity {
                             return;
                         }
                         if (loadedPreview == null) {
-                            statusView.setText("PHOTO PREVIEW UNAVAILABLE\\n"
+                            statusView.setText("PHOTO PREVIEW UNAVAILABLE\n"
                                     + (loadedMessage == null ? "No photo available" : loadedMessage)
-                                    + "\\nS1 / PLAY / ENTER / DELETE: BACK");
+                                    + "\nS1 / PLAY / ENTER / DELETE: BACK");
                             return;
                         }
                         previewBitmap = loadedPreview;
                         imageView.setImageBitmap(previewBitmap);
                         statusView.setText("PHOTO PREVIEW (" + loadedSource + ")"
-                                + (loadedName == null ? "" : "\\n" + loadedName)
-                                + "\\nS1 / PLAY / ENTER / DELETE: BACK");
+                                + (loadedName == null ? "" : "\n" + loadedName)
+                                + "\nS1 / PLAY / ENTER / DELETE: BACK");
                     }
                 });
             }
