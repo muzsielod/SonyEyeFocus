@@ -230,6 +230,11 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private boolean halfPressMagnificationEnabled;
     private boolean halfShutterHeld;
     private boolean polledHalfShutterPressed;
+    // Once Android delivers S1 key events, do not let an unsynchronised ScalarInput
+    // poll override those authoritative press/release transitions.
+    private boolean androidHalfPressEventsSeen;
+    private boolean androidS1_1Down;
+    private boolean androidS1_2Down;
     private boolean magnified;
     private boolean magnificationRequestPending;
     private Runnable magnificationRequestTimeout;
@@ -600,7 +605,11 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         halfPressMagnificationEnabled = EyeFocusSettings.halfPressMagnification(this);
         magnificationChoice = EyeFocusSettings.magnificationChoice(this);
         minimumShutterSpeedDenominator = EyeFocusSettings.minAutoIsoShutterDenominator(this);
-        halfShutterHeld = isHalfShutterPressed();
+        androidHalfPressEventsSeen = false;
+        androidS1_1Down = false;
+        androidS1_2Down = false;
+        int initialHalfPressState = readHalfShutterPollState();
+        halfShutterHeld = initialHalfPressState > 0;
         polledHalfShutterPressed = halfShutterHeld;
         smoothedMagnificationEye = null;
         if (eyeOverlay != null) eyeOverlay.setVisibility(View.VISIBLE);
@@ -2391,9 +2400,14 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private final Runnable halfPressKeyMonitor = new Runnable() {
         public void run() {
             if (!resumed || isFinishing()) return;
-            boolean pressed = isHalfShutterPressed();
-            if (pressed != polledHalfShutterPressed) {
-                setHalfShutterHeld(pressed, "ScalarInput key-status polling");
+            // ScalarInput status can briefly be invalid or lag a delivered Android
+            // key event. Use it only as a fallback when this session has not received
+            // any S1 key events from Android.
+            if (!androidHalfPressEventsSeen) {
+                int state = readHalfShutterPollState();
+                if (state >= 0 && (state != 0) != polledHalfShutterPressed) {
+                    setHalfShutterHeld(state == 1, "ScalarInput key-status polling");
+                }
             }
             handler.postDelayed(this, 80L);
         }
@@ -2485,9 +2499,35 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 || isScalarKeyPressed(ScalarInput.ISV_KEY_PREVIEW);
     }
 
-    private boolean isHalfShutterPressed() {
-        return isScalarKeyPressed(ScalarInput.ISV_KEY_S1_1)
-                || isScalarKeyPressed(ScalarInput.ISV_KEY_S1_2);
+    /** Returns 1=pressed, 0=released, -1=both ScalarInput states unavailable. */
+    private int readHalfShutterPollState() {
+        int first = readScalarKeyState(ScalarInput.ISV_KEY_S1_1);
+        int second = readScalarKeyState(ScalarInput.ISV_KEY_S1_2);
+        if (first == 1 || second == 1) return 1;
+        if (first >= 0 || second >= 0) return 0;
+        return -1;
+    }
+
+    private int readScalarKeyState(int scalarKey) {
+        try {
+            KeyStatus status = ScalarInput.getKeyStatus(scalarKey);
+            if (status == null || status.valid != ScalarInput.VALID) return -1;
+            return status.status == ScalarInput.STATUS_ON ? 1 : 0;
+        } catch (Throwable ignored) {
+            return -1;
+        }
+    }
+
+    private void updateAndroidHalfPressKey(KeyEvent event, boolean pressed, String source) {
+        boolean firstAndroidEvent = !androidHalfPressEventsSeen;
+        androidHalfPressEventsSeen = true;
+        if (isKey(event, ScalarInput.ISV_KEY_S1_1, -1)) androidS1_1Down = pressed;
+        if (isKey(event, ScalarInput.ISV_KEY_S1_2, -1)) androidS1_2Down = pressed;
+        if (firstAndroidEvent && AppLog.isLoggingEnabled()) {
+            AppLog.writeEvent(this,
+                    "Android S1 key-event stream detected; ScalarInput polling will no longer override it");
+        }
+        setHalfShutterHeld(androidS1_1Down || androidS1_2Down, source);
     }
 
     private boolean isScalarKeyKnownReleased(int scalarKey) {
@@ -2526,7 +2566,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         } else if (event.getAction() == KeyEvent.ACTION_UP
                 && (isKey(event, ScalarInput.ISV_KEY_S1_1, -1)
                 || isKey(event, ScalarInput.ISV_KEY_S1_2, -1))) {
-            setHalfShutterHeld(false, "Android key-up");
+            updateAndroidHalfPressKey(event, false, "Android key-up");
             return true;
         } else if (event.getAction() == KeyEvent.ACTION_UP
                 && (isKey(event, ScalarInput.ISV_KEY_DELETE, -1)
@@ -2584,7 +2624,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 || isKey(event, ScalarInput.ISV_KEY_S1_2, -1)) {
             // Half-press is a temporary magnifier trigger only; never invoke autofocus.
             if (event.getRepeatCount() == 0) {
-                setHalfShutterHeld(true, "Android key-down");
+                updateAndroidHalfPressKey(event, true, "Android key-down");
             }
             return true;
         }
