@@ -433,7 +433,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                                     + nativeDirectShutterCallbackCount);
                         }
                     } else {
-                        AppLog.write(LiveViewActivity.this,
+                        AppLog.writeWarning(LiveViewActivity.this,
                                 "Native direct-shutter callback status=" + status
                                 + " after " + nativeDirectShutterCallbackCount + " successful frames");
                     }
