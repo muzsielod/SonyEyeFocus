@@ -132,7 +132,7 @@ public final class PhotoViewerActivity extends Activity {
                                     + " scale=CENTER_CROP");
                 } catch (Throwable error) {
                     message = "Photo preview unavailable: " + error.getMessage();
-                    AppLog.writeException(PhotoViewerActivity.this,
+                    if (AppLog.isLoggingEnabled()) AppLog.writeException(PhotoViewerActivity.this,
                             "Could not load preview through MediaManager", error);
                 } finally {
                     if (previewStream != null) {
