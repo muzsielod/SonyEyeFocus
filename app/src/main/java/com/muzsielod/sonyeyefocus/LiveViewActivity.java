@@ -252,6 +252,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private boolean capturing;
     private boolean shutterSequenceActive;
     private boolean shutterHeld;
+    private boolean nativeDirectShutterEnabled;
+    private int nativeDirectShutterCallbackCount;
     private boolean exitConfirmationShowing;
     private boolean exitConfirmed;
     private boolean deletePressed;
@@ -398,6 +400,43 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             if (source != cameraEx || !resumed) return;
             PerformanceMonitor.recordFaceCallback(SystemClock.uptimeMillis());
             queueFaceUpdate(faces);
+        }
+    };
+
+    // The camera handles physical S2 presses in native direct-shutter mode. The
+    // listener acknowledges completed frames but deliberately does not restart
+    // preview: the camera's own drive mode controls the burst while S2 is held.
+    private final CameraEx.ShutterListener nativeDirectShutterListener =
+            new CameraEx.ShutterListener() {
+        public void onShutter(final int status, final CameraEx source) {
+            if (source != cameraEx) return;
+            handler.post(new Runnable() {
+                public void run() {
+                    if (source != cameraEx || !nativeDirectShutterEnabled) return;
+                    nativeDirectShutterCallbackCount++;
+                    if (status == 0) {
+                        if (nativeDirectShutterCallbackCount == 1
+                                || nativeDirectShutterCallbackCount % 10 == 0) {
+                            AppLog.write(LiveViewActivity.this,
+                                    "Native direct-shutter frame completed: #"
+                                    + nativeDirectShutterCallbackCount);
+                        }
+                    } else {
+                        AppLog.write(LiveViewActivity.this,
+                                "Native direct-shutter callback status=" + status
+                                + " after " + nativeDirectShutterCallbackCount + " successful frames");
+                    }
+                    try {
+                        source.cancelTakePicture();
+                    } catch (Throwable error) {
+                        AppLog.writeException(LiveViewActivity.this,
+                                "Native direct-shutter capture cleanup failed", error);
+                    }
+                    if (!shutterHeld && shutterSequenceActive) {
+                        scheduleNativeDirectShutterTrackingResume();
+                    }
+                }
+            });
         }
     };
 
@@ -629,6 +668,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             normalCamera = cameraEx.getNormalCamera();
             if (normalCamera == null) throw new IllegalStateException("getNormalCamera returned null");
             disableCameraAutoReview();
+            enableNativeDirectShutter();
 
             Camera.Parameters parameters = normalCamera.getParameters();
             Camera.Size size = parameters.getPreviewSize();
@@ -657,6 +697,93 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             updateStatus("Camera initialization failed: " + error.getClass().getSimpleName()
                     + "  |  See diagnostics");
         }
+    }
+
+    /**
+     * Use the camera's own direct-shutter path when this firmware exposes it.
+     * This lets native Single/Continuous drive modes control their capture cadence
+     * instead of restarting Android preview between every exposure. If the API
+     * is unavailable on a body/firmware, the existing capture loop remains active.
+     */
+    private void enableNativeDirectShutter() {
+        if (cameraEx == null) return;
+        try {
+            cameraEx.setShutterListener(nativeDirectShutterListener);
+            cameraEx.startDirectShutter();
+            nativeDirectShutterEnabled = true;
+            nativeDirectShutterCallbackCount = 0;
+            AppLog.write(this,
+                    "CameraEx native direct-shutter mode enabled; physical S2 is delegated to camera drive mode");
+        } catch (Throwable error) {
+            nativeDirectShutterEnabled = false;
+            try { cameraEx.setShutterListener(null); } catch (Throwable ignored) {}
+            AppLog.write(this,
+                    "CameraEx native direct-shutter mode unavailable; using EyeFocus managed capture loop: "
+                    + error);
+        }
+    }
+
+    /** Pause tracking work before handing S2 to the camera's native shutter handler. */
+    private void beginNativeDirectShutterSequence() {
+        shutterHeld = true;
+        shutterSequenceActive = true;
+        nativeDirectShutterCallbackCount = 0;
+        handler.removeCallbacks(resumeNativeDirectShutterTracking);
+        handler.removeCallbacks(captureKeyMonitor);
+        handler.postDelayed(captureKeyMonitor, 80L);
+
+        if (subjectLockEnabled && eyeLossHoldSeconds == 0) {
+            AppLog.write(this,
+                    "Unlimited subject lock released by shutter; reacquiring subject after burst");
+            resetEyeTrackingFilters();
+            currentEye = null;
+            leftEyePoint = rightEyePoint = null;
+            leftEyeForSharpness = rightEyeForSharpness = null;
+            lastEyeSeenAt = 0L;
+            leftSharpness.reset();
+            rightSharpness.reset();
+        }
+
+        AppLog.write(this,
+                "Physical S2 pressed; native direct-shutter burst active, face tracking paused");
+        stopHalfPressMagnification("Native direct-shutter burst");
+        handler.removeCallbacks(previewSequenceFallback);
+        if (previewSequenceRestart != null) {
+            handler.removeCallbacks(previewSequenceRestart);
+            previewSequenceRestart = null;
+        }
+        clearPendingFaceUpdates();
+        stopSonyPreviewReader();
+        try {
+            if (normalCamera != null) normalCamera.setPreviewCallback(null);
+        } catch (Throwable error) {
+            AppLog.write(this, "Could not pause preview analysis during native burst: " + error);
+        }
+        try {
+            if (faceDetectionStarted && cameraEx != null) cameraEx.stopFaceDetection();
+        } catch (Throwable error) {
+            AppLog.write(this, "Could not pause face detection during native burst: " + error);
+        } finally {
+            faceDetectionStarted = false;
+        }
+    }
+
+    private final Runnable resumeNativeDirectShutterTracking = new Runnable() {
+        public void run() {
+            if (!resumed || !nativeDirectShutterEnabled || shutterHeld) return;
+            shutterSequenceActive = false;
+            AppLog.write(LiveViewActivity.this,
+                    "Native direct-shutter burst ended; restarting face/eye tracking");
+            resumePreviewTracking();
+            updateStatus("Live view - face tracking resumed after shutter release");
+        }
+    };
+
+    private void scheduleNativeDirectShutterTrackingResume() {
+        handler.removeCallbacks(resumeNativeDirectShutterTracking);
+        // A final exposure callback can arrive just after the physical key-up.
+        // Wait briefly after the most recent callback before restarting detection.
+        handler.postDelayed(resumeNativeDirectShutterTracking, 300L);
     }
 
     /** Discover native preview magnification levels for automatic or half-press-only tracking. */
@@ -1626,6 +1753,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     private void releaseCamera() {
         handler.removeCallbacks(previewSequenceFallback);
+        handler.removeCallbacks(resumeNativeDirectShutterTracking);
+        nativeDirectShutterEnabled = false;
         clearPendingFaceUpdates();
         captureRequestSequence++;
         if (nextShutterCapture != null) handler.removeCallbacks(nextShutterCapture);
@@ -2086,13 +2215,25 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         public void run() {
             if (!resumed || isFinishing()) return;
             if (shutterHeld && isScalarKeyKnownReleased(ScalarInput.ISV_KEY_S2)) {
-                shutterHeld = false;
-                AppLog.write(LiveViewActivity.this,
-                        "Shutter key-status polling detected release; continuous capture will stop");
+                handleShutterReleased("ScalarInput key-status polling");
             }
             if (shutterHeld) handler.postDelayed(this, 80L);
         }
     };
+
+    private void handleShutterReleased(String source) {
+        if (!shutterHeld && !shutterSequenceActive) return;
+        shutterHeld = false;
+        handler.removeCallbacks(captureKeyMonitor);
+        AppLog.write(this, "Physical shutter released via " + source
+                + "; ending continuous capture and returning to face tracking");
+        if (nativeDirectShutterEnabled) {
+            scheduleNativeDirectShutterTrackingResume();
+        } else {
+            shutterSequenceActive = false;
+            resumePreviewTracking();
+        }
+    }
 
     private final Runnable playbackKeyMonitor = new Runnable() {
         public void run() {
@@ -2180,12 +2321,10 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             return onKeyUp(event.getKeyCode(), event);
         } else if (event.getAction() == KeyEvent.ACTION_UP
                 && isKey(event, ScalarInput.ISV_KEY_S2, KeyEvent.KEYCODE_CAMERA)) {
-            shutterHeld = false;
-            handler.removeCallbacks(captureKeyMonitor);
-            shutterSequenceActive = false;
-            AppLog.write(this, "Shutter released; continuous capture will stop after the current frame");
-            resumePreviewTracking();
-            return true;
+            handleShutterReleased("Android key-up");
+            // In native direct-shutter mode, let the camera receive the physical
+            // key-up so its continuous-drive sequence terminates at the right time.
+            return nativeDirectShutterEnabled ? super.dispatchKeyEvent(event) : true;
         }
         return super.dispatchKeyEvent(event);
     }
@@ -2231,11 +2370,19 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             return true;
         }
         if (isKey(event, ScalarInput.ISV_KEY_S2, KeyEvent.KEYCODE_CAMERA)) {
+            if (nativeDirectShutterEnabled) {
+                if (event.getRepeatCount() == 0) {
+                    beginNativeDirectShutterSequence();
+                }
+                // Do not swallow S2: CameraEx direct-shutter mode must receive
+                // the hardware press to let the camera's drive mode run a burst.
+                return super.onKeyDown(keyCode, event);
+            }
             if (event.getRepeatCount() == 0) {
                 shutterHeld = true;
                 handler.removeCallbacks(captureKeyMonitor);
                 handler.postDelayed(captureKeyMonitor, 80L);
-                AppLog.write(this, "Shutter pressed; entering full-frame capture sequence");
+                AppLog.write(this, "Shutter pressed; entering EyeFocus-managed capture sequence");
                 requestShutterCapture();
             }
             return true;
