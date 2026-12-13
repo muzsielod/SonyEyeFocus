@@ -209,7 +209,7 @@ public final class MainActivity extends Activity {
             startActivity(new Intent(this, LiveViewActivity.class));
         } catch (Throwable error) {
             liveViewOpening = false;
-            AppLog.write(this, "Could not open Live View from main menu: " + error);
+            AppLog.writeWarning(this, "Could not open Live View from main menu: " + error);
         }
     }
 
@@ -217,7 +217,7 @@ public final class MainActivity extends Activity {
         AppExit.resetDeleteSequence();
         AppExit.confirmExit(this, new Runnable() {
             public void run() {
-                AppLog.write(MainActivity.this, "Application exit confirmed from menu");
+                AppLog.writeEvent(MainActivity.this, "Application exit confirmed from menu");
                 finish();
             }
         });
@@ -279,7 +279,7 @@ public final class MainActivity extends Activity {
         super.onResume();
         AppLog.writeEvent(this, "MainActivity resumed");
         if (AppExit.consumeExitWhenMainResumes()) {
-            AppLog.write(this, "Application exit confirmed from Live View");
+            AppLog.writeEvent(this, "Application exit confirmed from Live View");
             finish();
             return;
         }
