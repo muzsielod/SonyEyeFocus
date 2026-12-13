@@ -32,10 +32,10 @@ import java.util.concurrent.TimeUnit;
 final class AppLog {
     private static final String TAG = "SonyEyeFocus";
     private static final String DIRECTORY = "SonyEye";
-    private static final String FILE_PREFIX = "log-";
+    private static final String FILE_PREFIX = "log";
     private static final String FILE_SUFFIX = ".txt";
-    // One stable filename is reserved per launcher entry. The file itself is not
-    // created until the user explicitly starts a diagnostic session.
+    // One sequential filename is reserved per launcher entry. The file is created
+    // and synced immediately when automatic startup logging begins.
     private static volatile String activeFileName;
     private static boolean activeFileNameResolved;
     private static final int MAX_PENDING_ENTRIES = 128;
@@ -86,12 +86,12 @@ final class AppLog {
         synchronized (FILE_LOCK) {
             // Do not move an active session to a different file.
             if (loggingEnabled) return;
-            activeFileName = createRunFileName();
+            activeFileName = nextAvailableRunFileName(app);
             activeFileNameResolved = false;
         }
     }
 
-    /** Starts logging into this application launch's own file; earlier launches are preserved. */
+    /** Starts automatic logging into this launch's sequential file; prior logs are preserved. */
     static boolean startSession(Context context) {
         final Context app = applicationContext(context);
         if (app == null) return false;
@@ -111,7 +111,7 @@ final class AppLog {
         PerformanceMonitor.reset();
         installCrashHandler(app);
         writeSessionHeader(app);
-        writeEvent(app, "Logging session started by user; detailed diagnostics enabled");
+        writeEvent(app, "Logging session started automatically at application launch; detailed diagnostics enabled");
         return true;
     }
 
@@ -194,33 +194,30 @@ final class AppLog {
         crashHandlerInstalled = false;
     }
 
-    /**
-     * Use a readable wall-clock stamp when available; on an unset camera clock use
-     * boot elapsed time. PID and elapsed milliseconds further distinguish launches.
-     */
-    private static String createRunFileName() {
-        long wallClock = System.currentTimeMillis();
-        String stamp;
-        if (wallClock >= 1577836800000L) {
-            stamp = new SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US)
-                    .format(new Date(wallClock));
-        } else {
-            stamp = "boot" + formatElapsedDuration(SystemClock.elapsedRealtime())
-                    .replace(":", "").replace(".", "");
+    /** Return the first unused sequential filename, preserving all earlier launch files. */
+    private static String nextAvailableRunFileName(Context context) {
+        long sequence = 1L;
+        while (sequence < Long.MAX_VALUE) {
+            String digits = String.valueOf(sequence);
+            StringBuilder padded = new StringBuilder();
+            for (int i = digits.length(); i < 3; i++) padded.append('0');
+            padded.append(digits);
+            String candidate = FILE_PREFIX + padded.toString() + FILE_SUFFIX;
+            if (!runFileExists(context, candidate)) return candidate;
+            sequence++;
         }
-        return FILE_PREFIX + stamp + "-p" + Process.myPid()
-                + "-e" + SystemClock.elapsedRealtime() + FILE_SUFFIX;
+        throw new IllegalStateException("No available sequential diagnostic log filename");
     }
 
-    /** Resolve collisions once per process, without replacing an earlier run's log. */
+    /** Reserve the selected launch filename without ever replacing an existing file. */
     private static void ensureUniqueRunFileName(Context context) {
         synchronized (FILE_LOCK) {
-            if (activeFileName == null) activeFileName = createRunFileName();
+            if (activeFileName == null) {
+                activeFileName = nextAvailableRunFileName(context);
+            }
             if (activeFileNameResolved) return;
-            String base = activeFileName;
-            int suffix = 2;
             while (runFileExists(context, activeFileName)) {
-                activeFileName = withNumericSuffix(base, suffix++);
+                activeFileName = nextAvailableRunFileName(context);
             }
             activeFileNameResolved = true;
         }
@@ -245,18 +242,11 @@ final class AppLog {
         }
     }
 
-    private static String withNumericSuffix(String fileName, int suffix) {
-        int extension = fileName.lastIndexOf('.');
-        if (extension <= 0) return fileName + "_" + suffix;
-        return fileName.substring(0, extension) + "_" + suffix
-                + fileName.substring(extension);
-    }
-
     private static String currentFileName() {
         String name = activeFileName;
         if (name != null) return name;
         synchronized (FILE_LOCK) {
-            if (activeFileName == null) activeFileName = createRunFileName();
+            if (activeFileName == null) activeFileName = nextAvailableRunFileName(appContext);
             return activeFileName;
         }
     }
@@ -298,10 +288,12 @@ final class AppLog {
         header.append("External storage: state=").append(Environment.getExternalStorageState())
                 .append(", root=").append(Environment.getExternalStorageDirectory())
                 .append(", log=").append(expectedExternalPath()).append('\n');
-        header.append("Writer: created only for this user-started logging session\n");
-        header.append("Logging mode: all diagnostic categories enabled until explicitly stopped\n");
+        header.append("Writer: created automatically during main application launch\n");
+        header.append("Logging mode: automatic from app launch until the app exits or logging is explicitly stopped\n");
         header.append("============================================================");
-        writeEvent(context, header.toString());
+        // Create the file immediately and sync the launch header before returning to
+        // the UI. Do not rely on the delayed background queue for first-file creation.
+        appendBatch(context, formatEntry(header.toString()), true);
     }
 
     private static String readableTime() {
