@@ -1195,8 +1195,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private Point selectEye(FaceInfo face) {
-        Point left = normalizePoint(face.leftEye);
-        Point right = normalizePoint(face.rightEye);
+        Point left = leftEyePoint;
+        Point right = rightEyePoint;
 
         if (eyeSelection == EyeFocusSettings.EYE_LEFT) {
             return left != null ? left : right;
