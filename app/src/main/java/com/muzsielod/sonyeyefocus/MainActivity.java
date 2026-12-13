@@ -24,7 +24,7 @@ public final class MainActivity extends Activity {
     private LinearLayout menu;
     private ScrollView menuScroll;
     private TextView footer;
-    private int selected;
+    private int selected = 1;
     private boolean deleteLongPressed;
     private boolean deleteIsDown;
     private boolean liveViewOpening;

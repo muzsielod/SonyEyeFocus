@@ -17,7 +17,6 @@ final class EyeFocusSettings {
 
     static final int DETECT_HUMAN = 0;
     static final int DETECT_PET = 1;
-    private static final int LEGACY_DETECT_AUTO = 2;
 
     static final int EYE_AUTO = 0;
     static final int EYE_LEFT = 1;

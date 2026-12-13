@@ -1222,8 +1222,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     /**
      * Sony cameras may not invoke Android Camera.PreviewCallback at all.
      * CameraSequence is the Sony-specific pull-based preview path documented by
-     * OpenMemories. It is started only as a fallback so the working native preview
-     * and face tracking are not changed when the Android callback is available.
+     * OpenMemories. HUMAN mode uses it as a fallback when Android preview callbacks
+     * are absent; PET mode uses it as the isolated JPEG image-analysis source.
      */
     private void startSonyPreviewReader() {
         if (!resumed || !previewStarted || cameraEx == null || previewSequenceFailed) return;
@@ -1301,7 +1301,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     finishPreviewSequenceWorker(worker);
                     handler.post(new Runnable() {
                         public void run() {
-                            updateStatus(lastStatusMessage);
+                            updateStatus(detectionMode == EyeFocusSettings.DETECT_PET
+                                    ? "PET preview unavailable - see diagnostics"
+                                    : lastStatusMessage);
                         }
                     });
                 }
@@ -1508,6 +1510,24 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 && detectedAt - lastPetCandidateAt <= 700L
                 && petPairIsContinuous(left, right);
         if (!continuous) {
+            if (petCandidateFrames >= 4) {
+                // A new pair that jumps away from the locked pair must be
+                // reconfirmed; do not keep magnifying the previous animal.
+                if (magnified || magnificationRequestPending || magnificationMayBeActive) {
+                    stopHalfPressMagnification("PET eye pair changed - confirming new pair");
+                }
+                currentEye = null;
+                currentFaceCenter = null;
+                leftEyePoint = rightEyePoint = null;
+                leftEyeForSharpness = rightEyeForSharpness = null;
+                leftEyeFilter.reset();
+                rightEyeFilter.reset();
+                leftSharpness.reset();
+                rightSharpness.reset();
+                smoothedMagnificationEye = null;
+                lastEyeSeenAt = 0L;
+                updateEyeOverlay();
+            }
             petCandidateLeft = copyPoint(left);
             petCandidateRight = copyPoint(right);
             petCandidateFrames = 1;

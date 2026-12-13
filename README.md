@@ -139,7 +139,7 @@ The menu provides:
 | EYE SELECTION | AUTO / SUBJECT LEFT / SUBJECT RIGHT |
 | TRACKING SENSITIVITY | LOW / MEDIUM / HIGH |
 | EYE-LOSS HOLD TIME | 3s / 4s / 5s / UNLIMITED (UNTIL SHUTTER) |
-| SUBJECT LOCK | OFF / ON (retain the first detected subject by FaceInfo ID) |
+| SUBJECT LOCK | OFF / ON (Human mode; retains the first FaceInfo subject) |
 
 Application preferences are stored locally by Android SharedPreferences and remain saved between app sessions.
 
