@@ -202,7 +202,7 @@ public final class MainActivity extends Activity {
             startActivity(new Intent(this, LiveViewActivity.class));
         } catch (Throwable error) {
             liveViewOpening = false;
-            AppLog.writeWarning(this, "Could not open Live View from main menu: " + error);
+            if (AppLog.isLoggingEnabled()) AppLog.writeWarning(this, "Could not open Live View from main menu: " + error);
         }
     }
 
@@ -226,7 +226,7 @@ public final class MainActivity extends Activity {
             startActivity(intent);
         } catch (Throwable error) {
             photoViewerOpening = false;
-            AppLog.writeException(this, "Could not open last-photo viewer", error);
+            if (AppLog.isLoggingEnabled()) AppLog.writeException(this, "Could not open last-photo viewer", error);
         }
     }
 
