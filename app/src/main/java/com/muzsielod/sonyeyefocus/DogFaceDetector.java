@@ -410,7 +410,7 @@ final class DogFaceDetector {
             data.normOffset = Math.max(1, (int) Math.round(scale));
             data.normWidth = Math.max(1, (int) Math.round((BASE_WIDTH - 2) * scale));
             data.normHeight = Math.max(1, (int) Math.round((BASE_HEIGHT - 2) * scale));
-            data.scanStep = Math.max(2, (int) Math.round(scale * 2.0));
+            data.scanStep = Math.max(3, (int) Math.round(scale * 2.5));
             data.features = new ScaledFeature[features.size()];
 
             double normArea = (double) data.normWidth * data.normHeight;
