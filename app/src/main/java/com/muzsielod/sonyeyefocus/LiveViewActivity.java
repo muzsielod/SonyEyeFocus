@@ -239,6 +239,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private boolean halfPressMagnificationEnabled;
     private boolean halfShutterHeld;
     private boolean polledHalfShutterPressed;
+    // Ignore a one-off stale ScalarInput "pressed" value during Live View startup.
+    private int halfShutterPressedPollSamples;
     // Once Android delivers S1 key events, do not let an unsynchronised ScalarInput
     // poll override those authoritative press/release transitions.
     private boolean androidHalfPressEventsSeen;
@@ -647,10 +649,14 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         androidFullShutterEventsSeen = false;
         androidS1_1Down = false;
         androidS1_2Down = false;
-        int initialHalfPressState = readHalfShutterPollState();
-        halfShutterHeld = initialHalfPressState > 0;
-        polledHalfShutterPressed = halfShutterHeld;
+        // Start from released. The legacy ScalarInput status can briefly report a
+        // stale press during Activity resume; the fallback poll debounces activation.
+        halfShutterHeld = false;
+        polledHalfShutterPressed = false;
+        halfShutterPressedPollSamples = 0;
         smoothedMagnificationEye = null;
+        if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this,
+                "S1 startup state initialized as released; fallback press requires two consecutive pressed polls");
         if (eyeOverlay != null) eyeOverlay.setVisibility(View.VISIBLE);
         if (statusView != null) statusView.setVisibility(View.VISIBLE);
         if (photoReviewReturnPending) {
@@ -697,6 +703,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         handler.removeCallbacks(halfPressKeyMonitor);
         halfShutterHeld = false;
         polledHalfShutterPressed = false;
+        halfShutterPressedPollSamples = 0;
         polledPlaybackKeyPressed = false;
         releaseCamera();
         super.onPause();
@@ -2592,8 +2599,18 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             // any S1 key events from Android.
             if (!androidHalfPressEventsSeen) {
                 int state = readHalfShutterPollState();
-                if (state >= 0 && (state != 0) != polledHalfShutterPressed) {
-                    setHalfShutterHeld(state == 1, "ScalarInput key-status polling");
+                if (state == 1) {
+                    if (!polledHalfShutterPressed) {
+                        halfShutterPressedPollSamples++;
+                        if (halfShutterPressedPollSamples >= 2) {
+                            setHalfShutterHeld(true, "ScalarInput key-status polling (debounced)");
+                        }
+                    }
+                } else {
+                    halfShutterPressedPollSamples = 0;
+                    if (state == 0 && polledHalfShutterPressed) {
+                        setHalfShutterHeld(false, "ScalarInput key-status polling");
+                    }
                 }
             }
             handler.postDelayed(this, 80L);
@@ -2722,6 +2739,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         androidHalfPressEventsSeen = true;
         if (isKey(event, ScalarInput.ISV_KEY_S1_1, -1)) androidS1_1Down = pressed;
         if (isKey(event, ScalarInput.ISV_KEY_S1_2, -1)) androidS1_2Down = pressed;
+        halfShutterPressedPollSamples = 0;
         if (firstAndroidEvent && AppLog.isLoggingEnabled()) {
             AppLog.writeEvent(this,
                     "Android S1 key-event stream detected; ScalarInput polling will no longer override it");
