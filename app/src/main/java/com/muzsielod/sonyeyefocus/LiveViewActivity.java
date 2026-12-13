@@ -167,7 +167,6 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private FaceInfo[] latestPendingFaces;
     private boolean hasPendingFaceUpdate;
     private boolean faceProcessorQueued;
-    private boolean performanceSessionStarted;
 
     private final Runnable faceProcessor = new Runnable() {
         public void run() {
@@ -183,7 +182,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             }
             long startedAt = SystemClock.uptimeMillis();
             processFaces(latest);
-            PerformanceMonitor.recordFaceProcessed(
+            if (AppLog.isLoggingEnabled()) PerformanceMonitor.recordFaceProcessed(
                     SystemClock.uptimeMillis() - startedAt);
             synchronized (faceUpdateLock) {
                 if (hasPendingFaceUpdate) {
@@ -197,7 +196,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     private void queueFaceUpdate(FaceInfo[] faces) {
         synchronized (faceUpdateLock) {
-            if (hasPendingFaceUpdate) PerformanceMonitor.recordFaceCoalesced();
+            if (hasPendingFaceUpdate && AppLog.isLoggingEnabled()) PerformanceMonitor.recordFaceCoalesced();
             latestPendingFaces = faces == null ? null : (FaceInfo[]) faces.clone();
             hasPendingFaceUpdate = true;
             if (!faceProcessorQueued) {
@@ -376,7 +375,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             if (!resumed || cameraMenuOpen || !previewStarted || !previewLumaSupported || data == null
                     || previewWidth < 32 || previewHeight < 32) return;
             long now = SystemClock.uptimeMillis();
-            PerformanceMonitor.recordAndroidPreviewFrame(now);
+            if (AppLog.isLoggingEnabled()) PerformanceMonitor.recordAndroidPreviewFrame(now);
             if (!previewCallbackSeen) {
                 previewCallbackSeen = true;
                 if (AppLog.isLoggingEnabled()) AppLog.write(LiveViewActivity.this, "First luminance preview callback received: "
@@ -424,7 +423,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             new CameraEx.FaceDetectionListener() {
         public void onFaceDetected(final FaceInfo[] faces, CameraEx source) {
             if (source != cameraEx || !resumed) return;
-            PerformanceMonitor.recordFaceCallback(SystemClock.uptimeMillis());
+            if (AppLog.isLoggingEnabled()) PerformanceMonitor.recordFaceCallback(SystemClock.uptimeMillis());
             queueFaceUpdate(faces);
         }
     };
@@ -441,7 +440,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     if (source != cameraEx || !nativeDirectShutterEnabled) return;
                     nativeDirectShutterCallbackCount++;
                     if (status == 0) {
-                        PerformanceMonitor.recordNativeDirectShutterFrame(SystemClock.uptimeMillis());
+                        if (AppLog.isLoggingEnabled()) PerformanceMonitor.recordNativeDirectShutterFrame(SystemClock.uptimeMillis());
                         if (nativeDirectShutterCallbackCount == 1
                                 || nativeDirectShutterCallbackCount % 10 == 0) {
                             if (AppLog.isLoggingEnabled()) AppLog.write(LiveViewActivity.this,
@@ -484,7 +483,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     }
                     cancelMagnificationRequestTimeout();
                     if (magnificationRequestPending) {
-                        PerformanceMonitor.recordMagnificationCallback(SystemClock.uptimeMillis());
+                        if (AppLog.isLoggingEnabled()) PerformanceMonitor.recordMagnificationCallback(SystemClock.uptimeMillis());
                     }
                     magnificationRequestPending = false;
                     magnified = enabled;
@@ -595,10 +594,6 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     protected void onResume() {
         super.onResume();
         resumed = true;
-        if (!performanceSessionStarted) {
-            PerformanceMonitor.reset();
-            performanceSessionStarted = true;
-        }
         SonyAppInfo.notifyShooting(this);
         photoViewerOpening = false;
         cameraMenuOpen = false;
@@ -764,7 +759,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         shutterHeld = true;
         shutterSequenceActive = true;
         nativeDirectShutterCallbackCount = 0;
-        PerformanceMonitor.recordNativeDirectShutterStarted(SystemClock.uptimeMillis());
+        if (AppLog.isLoggingEnabled()) PerformanceMonitor.recordNativeDirectShutterStarted(SystemClock.uptimeMillis());
         handler.removeCallbacks(resumeNativeDirectShutterTracking);
         handler.removeCallbacks(captureKeyMonitor);
         handler.postDelayed(captureKeyMonitor, 80L);
@@ -809,7 +804,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         public void run() {
             if (!resumed || !nativeDirectShutterEnabled || shutterHeld) return;
             shutterSequenceActive = false;
-            PerformanceMonitor.recordNativeDirectShutterStopped(SystemClock.uptimeMillis());
+            if (AppLog.isLoggingEnabled()) PerformanceMonitor.recordNativeDirectShutterStopped(SystemClock.uptimeMillis());
             if (AppLog.isLoggingEnabled()) AppLog.writeEvent(LiveViewActivity.this,
                     "Native direct-shutter burst ended; restarting face/eye tracking");
             resumePreviewTracking();
@@ -1334,7 +1329,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     private void processSonyPreviewBitmap(Bitmap bitmap, boolean firstFrame) {
         long now = SystemClock.uptimeMillis();
-        PerformanceMonitor.recordSonyPreviewFrame(now);
+        if (AppLog.isLoggingEnabled()) PerformanceMonitor.recordSonyPreviewFrame(now);
         Point left = copyPoint(leftEyeForSharpness);
         Point right = copyPoint(rightEyeForSharpness);
         boolean transitioned = false;
@@ -1620,7 +1615,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         if (captureId != captureRequestSequence || !capturing
                 || cameraEx == null || normalCamera == null) return;
         logExposureState("capture start");
-        PerformanceMonitor.recordCaptureStarted(SystemClock.uptimeMillis());
+        if (AppLog.isLoggingEnabled()) PerformanceMonitor.recordCaptureStarted(SystemClock.uptimeMillis());
         try {
             if (faceDetectionStarted) {
                 cameraEx.stopFaceDetection();
@@ -1649,7 +1644,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                             : (previewLumaSupported ? sharpnessPreviewCallback : null));
                     captureCamera.startPreview();
                     previewStarted = true;
-                    PerformanceMonitor.recordPreviewRestored(SystemClock.uptimeMillis());
+                    if (AppLog.isLoggingEnabled()) PerformanceMonitor.recordPreviewRestored(SystemClock.uptimeMillis());
                     if (shutterSequenceActive) {
                         nextCaptureAllowedAt = SystemClock.uptimeMillis()
                                 + SHUTTER_PREVIEW_SETTLE_MS;
@@ -1758,7 +1753,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                                 : (previewLumaSupported ? sharpnessPreviewCallback : null));
                         captureCamera.startPreview();
                         previewStarted = true;
-                        PerformanceMonitor.recordPreviewRestored(SystemClock.uptimeMillis());
+                        if (AppLog.isLoggingEnabled()) PerformanceMonitor.recordPreviewRestored(SystemClock.uptimeMillis());
                         if (shutterSequenceActive) {
                             nextCaptureAllowedAt = SystemClock.uptimeMillis()
                                     + SHUTTER_PREVIEW_SETTLE_MS;
@@ -2029,7 +2024,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private int calculateSharpness(byte[] frame, Point eye) {
         long startedAt = SystemClock.uptimeMillis();
         int result = calculateSharpnessInternal(frame, eye);
-        PerformanceMonitor.recordSharpnessCalculation(SystemClock.uptimeMillis() - startedAt);
+        if (AppLog.isLoggingEnabled()) PerformanceMonitor.recordSharpnessCalculation(SystemClock.uptimeMillis() - startedAt);
         return result;
     }
 
@@ -2083,7 +2078,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private int calculateSharpness(Bitmap frame, Point eye) {
         long startedAt = SystemClock.uptimeMillis();
         int result = calculateSharpnessInternal(frame, eye);
-        PerformanceMonitor.recordSharpnessCalculation(SystemClock.uptimeMillis() - startedAt);
+        if (AppLog.isLoggingEnabled()) PerformanceMonitor.recordSharpnessCalculation(SystemClock.uptimeMillis() - startedAt);
         return result;
     }
 
@@ -2325,7 +2320,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         try {
             cameraEx.setPreviewMagnification(level, new Pair<Integer, Integer>(
                     Integer.valueOf(nextX), Integer.valueOf(nextY)));
-            PerformanceMonitor.recordMagnificationRequest(SystemClock.uptimeMillis());
+            if (AppLog.isLoggingEnabled()) PerformanceMonitor.recordMagnificationRequest(SystemClock.uptimeMillis());
             magnificationRequestPending = true;
             scheduleMagnificationRequestTimeout();
             selectedMagnificationLevel = level;
