@@ -471,7 +471,7 @@ final class DogFaceDetector {
                 double squareSum = squaredIntegral[d] - squaredIntegral[b]
                         - squaredIntegral[c] + squaredIntegral[a];
                 double variance = squareSum / normArea - mean * mean;
-                double norm = variance > 1.0 ? Math.sqrt(variance) : 1.0;
+                double norm = variance >= 0.0 ? Math.sqrt(variance) : 1.0;
 
                 boolean accepted = true;
                 for (int stageIndex = 0; stageIndex < stages.size(); stageIndex++) {
