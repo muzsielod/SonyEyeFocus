@@ -33,7 +33,7 @@ final class AppLog {
     private static final String TAG = "SonyEyeFocus";
     private static final String DIRECTORY = "SonyEye";
     private static final String FILE_NAME = "log.txt";
-    private static final int MAX_PENDING_ENTRIES = 512;
+    private static final int MAX_PENDING_ENTRIES = 128;
     private static final long MAX_LOG_FILE_BYTES = 1024L * 1024L;
     private static final int MAX_LOG_READ_BYTES = 256 * 1024;
     private static final int MAX_BATCH_CHARS = 200 * 1024;
@@ -312,7 +312,7 @@ final class AppLog {
             if (Thread.currentThread() == writerThread) {
                 drainHere = true;
             } else if (handler == null) {
-                scheduleDrainLocked();
+                scheduleDrainLocked(true);
             }
         }
         if (drainHere) {
@@ -344,7 +344,7 @@ final class AppLog {
             }
         })) {
             synchronized (QUEUE_LOCK) {
-                scheduleDrainLocked();
+                scheduleDrainLocked(true);
             }
             return;
         }
