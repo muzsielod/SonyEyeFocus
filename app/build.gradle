@@ -8,8 +8,8 @@ android {
         applicationId "com.muzsielod.sonyeyefocus"
         minSdkVersion 10
         targetSdkVersion 10
-        versionCode 26
-        versionName "0.9.15-preview-photo-overlay"
+        versionCode 27
+        versionName "0.9.16-preview-eye-stability"
     }
 
     compileOptions {
