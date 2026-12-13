@@ -217,7 +217,7 @@ public final class DiagnosticActivity extends Activity implements SurfaceHolder.
         footer.setTextColor(Color.LTGRAY);
         footer.setTextSize(12);
         footer.setPadding(12, 5, 12, 5);
-        footer.setText("ENTER: export /mnt/sdcard/LOG/SonyEyeFocusLog.txt   S2: test magnification   DELETE: return\nLive diagnostic log: " + AppLog.filePath(this));
+        footer.setText("ENTER: flush /mnt/sdcard/SonyEye/log.txt   S2: test magnification   DELETE: return\nLive diagnostic log: " + AppLog.filePath(this));
         root.addView(footer, new LinearLayout.LayoutParams(-1, 38));
 
         setContentView(root);
@@ -424,8 +424,8 @@ public final class DiagnosticActivity extends Activity implements SurfaceHolder.
                             log(result);
                         } else {
                             Toast.makeText(DiagnosticActivity.this,
-                                    "Log exported to " + result, Toast.LENGTH_LONG).show();
-                            log("Diagnostic log exported: " + result);
+                                    "Log flushed to " + result, Toast.LENGTH_LONG).show();
+                            log("Diagnostic log flushed and synced: " + result);
                         }
                     }
                 });
