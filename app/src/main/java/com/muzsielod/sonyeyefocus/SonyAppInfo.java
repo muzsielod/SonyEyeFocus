@@ -59,7 +59,7 @@ final class SonyAppInfo {
                     + smallCategory + " class=" + MainActivity.class.getName()
                     + " playbackScanCode=" + SCAN_CODE_PLAYBACK);
         } catch (Throwable error) {
-            AppLog.writeException(context, "Sony AppInfo registration failed", error);
+            if (AppLog.isLoggingEnabled()) AppLog.writeException(context, "Sony AppInfo registration failed", error);
         }
     }
 }
