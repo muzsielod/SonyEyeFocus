@@ -34,8 +34,8 @@ final class AppLog {
     private static final String DIRECTORY = "SonyEye";
     private static final String FILE_PREFIX = "log_";
     private static final String FILE_SUFFIX = ".txt";
-    // One stable filename is reserved per application process launch. The file itself
-    // is not created until the user explicitly starts a diagnostic session.
+    // One stable filename is reserved per launcher entry. The file itself is not
+    // created until the user explicitly starts a diagnostic session.
     private static volatile String activeFileName;
     private static boolean activeFileNameResolved;
     private static final int MAX_PENDING_ENTRIES = 128;
@@ -70,10 +70,24 @@ final class AppLog {
         synchronized (QUEUE_LOCK) {
             appContext = app;
         }
-        if (app != null) {
-            synchronized (FILE_LOCK) {
-                if (activeFileName == null) activeFileName = createRunFileName();
-            }
+    }
+
+    /**
+     * Called by the launcher Activity for each new app entry. This is intentionally
+     * separate from Application.onCreate because Android may keep the process alive
+     * after the launcher Activity has finished.
+     */
+    static void beginApplicationRun(Context context) {
+        final Context app = applicationContext(context);
+        if (app == null) return;
+        synchronized (QUEUE_LOCK) {
+            appContext = app;
+        }
+        synchronized (FILE_LOCK) {
+            // Do not move an active session to a different file.
+            if (loggingEnabled) return;
+            activeFileName = createRunFileName();
+            activeFileNameResolved = false;
         }
     }
 
