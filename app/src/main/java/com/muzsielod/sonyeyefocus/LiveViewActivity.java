@@ -259,6 +259,16 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private boolean exitConfirmationShowing;
     private boolean exitConfirmed;
     private boolean deletePressed;
+    private boolean deleteLongPressed;
+
+    private final Runnable deleteLongPress = new Runnable() {
+        public void run() {
+            if (!deletePressed || isFinishing() || cameraMenuOpen) return;
+            deleteLongPressed = true;
+            AppExit.resetDeleteSequence();
+            LoggingSessionDialog.show(LiveViewActivity.this);
+        }
+    };
     private boolean photoViewerOpening;
     private boolean photoReviewReturnPending;
     private boolean polledPlaybackKeyPressed;
@@ -629,6 +639,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     @Override
     protected void onPause() {
         resumed = false;
+        handler.removeCallbacks(deleteLongPress);
+        deletePressed = false;
+        deleteLongPressed = false;
         handler.removeCallbacks(lossMonitor);
         handler.removeCallbacks(captureKeyMonitor);
         handler.removeCallbacks(playbackKeyMonitor);
@@ -2442,6 +2455,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         exitConfirmationShowing = true;
         AppExit.confirmExit(this, new Runnable() {
             public void run() {
+                AppLog.stopSession(LiveViewActivity.this);
                 exitConfirmed = true;
                 AppExit.requestExitWhenMainResumes();
                 finish();
@@ -2556,7 +2570,12 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         }
         if (isKey(event, ScalarInput.ISV_KEY_DELETE, -1)
                 || isKey(event, ScalarInput.ISV_KEY_SK2, -1)) {
-            if (event.getRepeatCount() == 0) deletePressed = true;
+            if (event.getRepeatCount() == 0) {
+                deletePressed = true;
+                deleteLongPressed = false;
+                handler.removeCallbacks(deleteLongPress);
+                handler.postDelayed(deleteLongPress, LoggingSessionDialog.LONG_PRESS_MS);
+            }
             return true;
         }
         if (isKey(event, ScalarInput.ISV_KEY_S1_1, -1)
@@ -2590,9 +2609,14 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     public boolean onKeyUp(int keyCode, KeyEvent event) {
         if (isKey(event, ScalarInput.ISV_KEY_DELETE, -1)
                 || isKey(event, ScalarInput.ISV_KEY_SK2, -1)) {
+            handler.removeCallbacks(deleteLongPress);
             if (deletePressed) {
                 deletePressed = false;
-                if (AppExit.registerDeletePress()) {
+                boolean wasLongPress = deleteLongPressed;
+                deleteLongPressed = false;
+                if (wasLongPress) {
+                    AppExit.resetDeleteSequence();
+                } else if (AppExit.registerDeletePress()) {
                     confirmExitFromLiveView();
                 } else {
                     finish();
