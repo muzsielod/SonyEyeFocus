@@ -43,7 +43,7 @@ public final class MainActivity extends Activity {
     @Override
     public void onCreate(Bundle state) {
         super.onCreate(state);
-        AppLog.installCrashHandler(this);
+        AppLog.write(this, "MainActivity created; process logger was initialized by Application");
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         getWindow().setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN,
                 WindowManager.LayoutParams.FLAG_FULLSCREEN);
@@ -272,6 +272,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        AppLog.write(this, "MainActivity resumed");
         if (AppExit.consumeExitWhenMainResumes()) {
             AppLog.write(this, "Application exit confirmed from Live View");
             finish();
@@ -288,6 +289,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        AppLog.write(this, "MainActivity paused");
         handler.removeCallbacks(deleteLongPress);
         super.onPause();
     }
