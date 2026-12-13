@@ -8,8 +8,8 @@ android {
         applicationId "com.muzsielod.sonyeyefocus"
         minSdkVersion 10
         targetSdkVersion 10
-        versionCode 33
-        versionName "0.9.22-log-export-storage-diagnostics"
+        versionCode 34
+        versionName "0.9.23-independent-logging"
     }
 
     compileOptions {
