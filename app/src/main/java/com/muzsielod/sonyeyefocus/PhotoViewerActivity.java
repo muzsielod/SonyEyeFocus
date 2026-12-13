@@ -131,12 +131,20 @@ public final class PhotoViewerActivity extends Activity {
                     }
 
                     if (previewStream != null) {
-                        BitmapFactory.Options options = new BitmapFactory.Options();
-                        options.inPreferredConfig = Bitmap.Config.RGB_565;
-                        options.inDither = true;
-                        bitmap = BitmapFactory.decodeStream(previewStream, null, options);
-                        try { previewStream.close(); } catch (Exception ignored) {}
-                        previewStream = null;
+                        try {
+                            BitmapFactory.Options options = new BitmapFactory.Options();
+                            options.inPreferredConfig = Bitmap.Config.RGB_565;
+                            options.inDither = true;
+                            bitmap = BitmapFactory.decodeStream(previewStream, null, options);
+                        } catch (Throwable previewDecodeError) {
+                            if (AppLog.isLoggingEnabled()) AppLog.writeWarning(
+                                    PhotoViewerActivity.this,
+                                    "Camera screen-nail decode failed; trying JPEG fallback: "
+                                            + previewDecodeError);
+                        } finally {
+                            try { previewStream.close(); } catch (Exception ignored) {}
+                            previewStream = null;
+                        }
                     }
 
                     // A JPEG full-image stream is available for JPEG captures. Decode
