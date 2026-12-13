@@ -161,6 +161,61 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     private final Handler handler = new Handler();
 
+    // Keep at most one pending face update. New Sony callbacks replace older
+    // pending data while the main thread is busy, avoiding a stale callback backlog.
+    private final Object faceUpdateLock = new Object();
+    private FaceInfo[] latestPendingFaces;
+    private boolean hasPendingFaceUpdate;
+    private boolean faceProcessorQueued;
+    private boolean performanceSessionStarted;
+
+    private final Runnable faceProcessor = new Runnable() {
+        public void run() {
+            FaceInfo[] latest;
+            synchronized (faceUpdateLock) {
+                if (!hasPendingFaceUpdate) {
+                    faceProcessorQueued = false;
+                    return;
+                }
+                latest = latestPendingFaces;
+                latestPendingFaces = null;
+                hasPendingFaceUpdate = false;
+            }
+            long startedAt = SystemClock.uptimeMillis();
+            processFaces(latest);
+            PerformanceMonitor.recordFaceProcessed(
+                    SystemClock.uptimeMillis() - startedAt);
+            synchronized (faceUpdateLock) {
+                if (hasPendingFaceUpdate) {
+                    handler.post(this);
+                } else {
+                    faceProcessorQueued = false;
+                }
+            }
+        }
+    };
+
+    private void queueFaceUpdate(FaceInfo[] faces) {
+        synchronized (faceUpdateLock) {
+            if (hasPendingFaceUpdate) PerformanceMonitor.recordFaceCoalesced();
+            latestPendingFaces = faces == null ? null : (FaceInfo[]) faces.clone();
+            hasPendingFaceUpdate = true;
+            if (!faceProcessorQueued) {
+                faceProcessorQueued = true;
+                if (!handler.post(faceProcessor)) faceProcessorQueued = false;
+            }
+        }
+    }
+
+    private void clearPendingFaceUpdates() {
+        synchronized (faceUpdateLock) {
+            latestPendingFaces = null;
+            hasPendingFaceUpdate = false;
+            faceProcessorQueued = false;
+            handler.removeCallbacks(faceProcessor);
+        }
+    }
+
     private SurfaceView previewView;
     private SurfaceHolder surfaceHolder;
     private TextView statusView;
@@ -215,6 +270,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     private int eyeSelection;
     private int sensitivity;
+    private boolean subjectLockEnabled;
+    private int lockedSubjectFaceId = -1;
+    private long lockedSubjectLastSeenAt;
 
     private int previewWidth = 0;
     private int previewHeight = 0;
@@ -290,6 +348,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             if (!resumed || cameraMenuOpen || !previewStarted || !previewLumaSupported || data == null
                     || previewWidth < 32 || previewHeight < 32) return;
             long now = SystemClock.uptimeMillis();
+            PerformanceMonitor.recordAndroidPreviewFrame(now);
             if (!previewCallbackSeen) {
                 previewCallbackSeen = true;
                 AppLog.write(LiveViewActivity.this, "First luminance preview callback received: "
@@ -337,11 +396,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             new CameraEx.FaceDetectionListener() {
         public void onFaceDetected(final FaceInfo[] faces, CameraEx source) {
             if (source != cameraEx || !resumed) return;
-            handler.post(new Runnable() {
-                public void run() {
-                    processFaces(faces);
-                }
-            });
+            PerformanceMonitor.recordFaceCallback(SystemClock.uptimeMillis());
+            queueFaceUpdate(faces);
         }
     };
 
@@ -357,6 +413,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                         try { source.stopPreviewMagnification(); } catch (Throwable ignored) {}
                         clearMagnificationState();
                         return;
+                    }
+                    if (magnificationRequestPending) {
+                        PerformanceMonitor.recordMagnificationCallback(SystemClock.uptimeMillis());
                     }
                     magnificationRequestPending = false;
                     magnified = enabled;
@@ -422,6 +481,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         eyeSelection = EyeFocusSettings.eyeSelection(this);
         sensitivity = EyeFocusSettings.sensitivity(this);
         eyeLossHoldSeconds = EyeFocusSettings.eyeLossHoldSeconds(this);
+        subjectLockEnabled = EyeFocusSettings.subjectLock(this);
+        lockedSubjectFaceId = -1;
+        lockedSubjectLastSeenAt = 0L;
         AppLog.write(this, "Detection backend: Sony CameraEx human face detection only; software pet detection removed");
 
         FrameLayout root = new FrameLayout(this);
@@ -462,6 +524,10 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     protected void onResume() {
         super.onResume();
         resumed = true;
+        if (!performanceSessionStarted) {
+            PerformanceMonitor.reset();
+            performanceSessionStarted = true;
+        }
         SonyAppInfo.notifyShooting(this);
         photoViewerOpening = false;
         cameraMenuOpen = false;
@@ -1031,6 +1097,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     private void processSonyPreviewBitmap(Bitmap bitmap, boolean firstFrame) {
         long now = SystemClock.uptimeMillis();
+        PerformanceMonitor.recordSonyPreviewFrame(now);
         Point left = copyPoint(leftEyeForSharpness);
         Point right = copyPoint(rightEyeForSharpness);
         boolean transitioned = false;
@@ -1112,12 +1179,30 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         return text.length() == 1 ? "0" + text : text;
     }
 
+    private boolean subjectLockExpired(long now) {
+        if (eyeLossHoldSeconds == 0) return false;
+        long lastSeen = Math.max(lockedSubjectLastSeenAt, lastEyeSeenAt);
+        return lastSeen > 0L && now - lastSeen > eyeLossHoldSeconds * 1000L;
+    }
+
     private void processFaces(FaceInfo[] faces) {
         if (!resumed || cameraMenuOpen || cameraEx == null || capturing || shutterSequenceActive) return;
-        if (faces == null || faces.length == 0) return;
+        long now = SystemClock.uptimeMillis();
+
+        if (faces == null || faces.length == 0) {
+            if (subjectLockEnabled && lockedSubjectFaceId >= 0
+                    && !subjectLockExpired(now)) return;
+            if (lockedSubjectFaceId >= 0) {
+                AppLog.write(this, "Subject lock released: locked face no longer detected");
+                lockedSubjectFaceId = -1;
+                lockedSubjectLastSeenAt = 0L;
+            }
+            return;
+        }
 
         FaceInfo best = null;
         FaceInfo previous = null;
+        FaceInfo locked = null;
         long bestArea = -1;
         int bestScore = Integer.MIN_VALUE;
         for (int i = 0; i < faces.length; i++) {
@@ -1128,20 +1213,46 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 area = (long) Math.max(0, face.rect.width()) * (long) Math.max(0, face.rect.height());
             }
             if (lastTrackedFaceId >= 0 && face.id == lastTrackedFaceId) previous = face;
+            if (subjectLockEnabled && lockedSubjectFaceId >= 0
+                    && face.id == lockedSubjectFaceId) locked = face;
             if (best == null || face.score > bestScore || (face.score == bestScore && area > bestArea)) {
                 best = face;
                 bestScore = face.score;
                 bestArea = area;
             }
         }
-        // Keep the currently tracked subject through small confidence fluctuations.
-        // Switch only when that face disappears, or another face is clearly stronger.
-        long now = SystemClock.uptimeMillis();
-        if (previous != null && now - lastTrackedFaceAt < 900L
-                && (best == null || previous.score >= bestScore - 12)) {
+
+        if (subjectLockEnabled && lockedSubjectFaceId >= 0) {
+            if (locked != null) {
+                // An explicitly locked subject wins even if another face scores higher.
+                best = locked;
+                lockedSubjectLastSeenAt = now;
+            } else if (!subjectLockExpired(now)) {
+                // Do not jump to a different person during the configured hold interval.
+                return;
+            } else {
+                AppLog.write(this, "Subject lock expired after "
+                        + eyeLossHoldSeconds + "s; acquiring the strongest available face");
+                lockedSubjectFaceId = -1;
+                lockedSubjectLastSeenAt = 0L;
+            }
+        }
+
+        // Without an active subject lock, retain the previous subject through small
+        // confidence fluctuations, as before this optional feature was introduced.
+        if (best != null && (!subjectLockEnabled || lockedSubjectFaceId < 0)
+                && previous != null && now - lastTrackedFaceAt < 900L
+                && previous.score >= bestScore - 12) {
             best = previous;
         }
         if (best == null) return;
+
+        if (subjectLockEnabled && lockedSubjectFaceId < 0 && best.id >= 0) {
+            lockedSubjectFaceId = best.id;
+            lockedSubjectLastSeenAt = now;
+            AppLog.write(this, "Subject lock acquired: FaceInfo id=" + lockedSubjectFaceId);
+        }
+
         lastTrackedFaceId = best.id;
         lastTrackedFaceAt = now;
 
@@ -1188,6 +1299,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                         + (rawRight == null ? "null" : rawRight.x + "," + rawRight.y) + ")"
                         + " filtered=(" + eye.x + "," + eye.y + ")"
                         + " faceId=" + best.id + " score=" + best.score
+                        + " subjectLock=" + (subjectLockEnabled ? lockedSubjectFaceId : -1)
                         + " rect=" + best.rect + " pose={" + pose + "}"
                         + " preview=" + previewWidth + "x" + previewHeight);
             }
@@ -1238,6 +1350,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private void capture() {
         if (cameraEx == null || normalCamera == null || capturing || !previewStarted) return;
         logExposureState("capture start");
+        PerformanceMonitor.recordCaptureStarted(SystemClock.uptimeMillis());
         capturing = true;
         final int captureId = ++captureRequestSequence;
         if (previewSequenceRestart != null) {
@@ -1274,6 +1387,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                             : (previewLumaSupported ? sharpnessPreviewCallback : null));
                     captureCamera.startPreview();
                     previewStarted = true;
+                    PerformanceMonitor.recordPreviewRestored(SystemClock.uptimeMillis());
                     if (shutterSequenceActive) {
                         nextCaptureAllowedAt = SystemClock.uptimeMillis()
                                 + SHUTTER_PREVIEW_SETTLE_MS;
@@ -1382,6 +1496,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                                 : (previewLumaSupported ? sharpnessPreviewCallback : null));
                         captureCamera.startPreview();
                         previewStarted = true;
+                        PerformanceMonitor.recordPreviewRestored(SystemClock.uptimeMillis());
                         if (shutterSequenceActive) {
                             nextCaptureAllowedAt = SystemClock.uptimeMillis()
                                     + SHUTTER_PREVIEW_SETTLE_MS;
@@ -1501,6 +1616,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     private void releaseCamera() {
         handler.removeCallbacks(previewSequenceFallback);
+        clearPendingFaceUpdates();
         captureRequestSequence++;
         if (nextShutterCapture != null) handler.removeCallbacks(nextShutterCapture);
         nextShutterCapture = null;
@@ -1572,6 +1688,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         lastTrackedFaceId = -1;
         lastTrackedFaceAt = 0L;
         autoSelectedLeft = true;
+        lockedSubjectFaceId = -1;
+        lockedSubjectLastSeenAt = 0L;
         smoothedMagnificationEye = null;
     }
 
@@ -1614,6 +1732,13 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     /** Android callback fallback; CameraSequence is preferred on bodies that omit this callback. */
     private int calculateSharpness(byte[] frame, Point eye) {
+        long startedAt = SystemClock.uptimeMillis();
+        int result = calculateSharpnessInternal(frame, eye);
+        PerformanceMonitor.recordSharpnessCalculation(SystemClock.uptimeMillis() - startedAt);
+        return result;
+    }
+
+    private int calculateSharpnessInternal(byte[] frame, Point eye) {
         int width = previewWidth;
         int height = previewHeight;
         if (width < 32 || height < 32 || frame == null || eye == null) return -1;
@@ -1661,6 +1786,13 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private int calculateSharpness(Bitmap frame, Point eye) {
+        long startedAt = SystemClock.uptimeMillis();
+        int result = calculateSharpnessInternal(frame, eye);
+        PerformanceMonitor.recordSharpnessCalculation(SystemClock.uptimeMillis() - startedAt);
+        return result;
+    }
+
+    private int calculateSharpnessInternal(Bitmap frame, Point eye) {
         if (frame == null || eye == null) return -1;
         int width = frame.getWidth();
         int height = frame.getHeight();
@@ -1720,6 +1852,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 : "HOLD:" + eyeLossHoldSeconds + "s";
         holdText += "  MIN SS:" + EyeFocusSettings.minAutoIsoShutterLabel(
                 minimumShutterSpeedDenominator);
+        holdText += subjectLockEnabled
+                ? (lockedSubjectFaceId >= 0 ? "  SUBJ:LOCKED" : "  SUBJ:ARMED")
+                : "  SUBJ:AUTO";
         String previewText = previewCallbackSeen ? "PV:ANDROID"
                 : (previewSequenceFrameSeen ? "PV:SONY"
                 : (previewSequenceFailed ? "PV:N/A" : "PV:WAIT"));
@@ -1848,6 +1983,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         try {
             cameraEx.setPreviewMagnification(level, new Pair<Integer, Integer>(
                     Integer.valueOf(nextX), Integer.valueOf(nextY)));
+            PerformanceMonitor.recordMagnificationRequest(SystemClock.uptimeMillis());
             magnificationRequestPending = true;
             selectedMagnificationLevel = level;
             magnificationFactor = factor;
