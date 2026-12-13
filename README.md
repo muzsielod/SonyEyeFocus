@@ -10,7 +10,7 @@ The target camera is the original ILCE-7 running firmware 3.20 in the Sony PlayM
 - **Target firmware:** 3.20
 - **Runtime:** Sony PlayMemories / Scalar Android environment
 - **Installation:** PMCA-RE
-- **Current app version:** 0.9.30 (version code 41)
+- **Current app version:** 0.9.31 (version code 42)
 
 Compatibility with other camera models or firmware versions is not guaranteed.
 
@@ -34,8 +34,9 @@ Compatibility with other camera models or firmware versions is not guaranteed.
 
 - When Android delivers the physical S1 half-press key events, those press/release events are authoritative. ScalarInput key-status polling is used only as a fallback when no Android S1 event stream is available, avoiding stale or temporarily invalid poll states overriding a real half-press.
 - If Sony's asynchronous magnification callback times out, the app retains an "may be active" state instead of assuming the camera rejected the request. Releasing S1 or losing the tracked eye still sends an explicit native magnification stop, so a missed callback cannot leave the preview stuck zoomed.
-- If a magnification request receives no callback within one second, EyeFocus makes at most one automatic reassertion while S1 is still held and fresh eye coordinates are available; it does not depend solely on another face callback to trigger that retry.
+- If a magnification request receives no callback within one second, EyeFocus makes at most one automatic reassertion while S1 is still held and a fresh eye or face-centre target is available; it does not depend solely on another eye-landmark callback to trigger that retry.
 - Eye markers clear after 600 ms without fresh eye coordinates, independently of the configurable 3–5 second magnification/subject hold. Missing eye points also reset the eye-position filters so a reacquired subject does not inherit stale coordinates.
+- When Sony supplies a face rectangle but temporarily omits both eye landmarks, native magnification can use the fresh face-rectangle centre as a temporary zoom target. This does not draw an eye marker; real eye coordinates take over as soon as they return. The fallback target expires 1.4 seconds after the last face detection.
 - ScalarInput polling distinguishes an unavailable key status from a released key; an unavailable status is not interpreted as a release.
 - Native magnification levels and ratios are queried once per camera session and cached, keeping repeated face-tracking updates off the camera capability-query path.
 
