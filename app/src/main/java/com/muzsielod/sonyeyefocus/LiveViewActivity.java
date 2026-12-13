@@ -352,8 +352,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private long lastSharpnessSampleAt;
     private long lastSharpnessUiAt;
     private static final long EYE_OVERLAY_STALE_MS = 600L;
-    // Permit a short face-centre fallback when Sony temporarily omits eye landmarks.
-    private static final long FACE_CENTER_TARGET_MAX_AGE_MS = 1400L;
+    // Bridge brief gaps in Sony eye metadata without keeping a stale face target indefinitely.
+    private static final long FACE_CENTER_TARGET_MAX_AGE_MS = 2200L;
     private int eyeLossHoldSeconds = 4;
     private String lastStatusMessage = "Opening Sony camera...";
 
@@ -2553,14 +2553,30 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             smoothedMagnificationEye = null;
             if (AppLog.isLoggingEnabled()) AppLog.write(this, "Half-shutter press detected via " + source
                     + "; mode=" + (halfPressMagnificationEnabled ? "half-press-only" : "automatic"));
-            Point target = currentMagnificationTarget(SystemClock.uptimeMillis());
+            long pressAt = SystemClock.uptimeMillis();
+            Point target = currentMagnificationTarget(pressAt);
             if (halfPressMagnificationEnabled && target != null) {
                 updateEyeMagnification(target);
-                if (currentEye == null && AppLog.isLoggingEnabled()) {
-                    AppLog.writeEvent(LiveViewActivity.this,
-                            "S1 pressed without eye landmarks; using fresh face-centre zoom target");
+                if (AppLog.isLoggingEnabled()) {
+                    if (currentEye != null) {
+                        AppLog.writeEvent(LiveViewActivity.this,
+                                "S1 zoom target=eye ageMs="
+                                        + Math.max(0L, pressAt - lastEyeSeenAt));
+                    } else {
+                        AppLog.writeEvent(LiveViewActivity.this,
+                                "S1 zoom target=face-centre ageMs="
+                                        + Math.max(0L, pressAt - lastTrackedFaceAt)
+                                        + " faceId=" + lastTrackedFaceId);
+                    }
                 }
             } else if (halfPressMagnificationEnabled) {
+                if (AppLog.isLoggingEnabled()) {
+                    long faceAge = lastTrackedFaceAt > 0L
+                            ? Math.max(0L, pressAt - lastTrackedFaceAt) : -1L;
+                    AppLog.writeWarning(LiveViewActivity.this,
+                            "S1 held but no fresh eye/face-centre zoom target; faceAgeMs="
+                                    + faceAge + " faceId=" + lastTrackedFaceId);
+                }
                 updateStatus("Half-press held - waiting for face/eye detection");
             }
         } else if (halfPressMagnificationEnabled) {
