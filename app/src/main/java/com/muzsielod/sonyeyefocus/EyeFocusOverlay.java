@@ -39,9 +39,12 @@ final class EyeFocusOverlay extends View {
                     boolean hasLeftScore, boolean leftIsSharp, float leftValue,
                     boolean hasRightScore, boolean rightIsSharp, float rightValue,
                     boolean hasSelectedScore, boolean selectedIsSharp, float selectedValue) {
-        leftEye = copy(left);
-        rightEye = copy(right);
-        selectedEye = copy(selected);
+        // EyeFocus publishes new Point instances rather than mutating the ones
+        // already handed to the overlay, so these references are safe to retain.
+        // Avoid allocating three more Point objects on every face update.
+        leftEye = left;
+        rightEye = right;
+        selectedEye = selected;
         magnified = isMagnified;
         manual = isManual;
         leftAvailable = hasLeftScore;
@@ -51,10 +54,6 @@ final class EyeFocusOverlay extends View {
         selectedAvailable = hasSelectedScore;
         selectedGood = selectedIsSharp;
         invalidate();
-    }
-
-    private static Point copy(Point point) {
-        return point == null ? null : new Point(point.x, point.y);
     }
 
     private static boolean samePoint(Point a, Point b) {

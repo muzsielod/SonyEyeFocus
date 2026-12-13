@@ -10,7 +10,7 @@ The target camera is the original ILCE-7 running firmware 3.20 in the Sony PlayM
 - **Target firmware:** 3.20
 - **Runtime:** Sony PlayMemories / Scalar Android environment
 - **Installation:** PMCA-RE
-- **Current app version:** 0.9.20 (version code 31)
+- **Current app version:** 0.9.36 (version code 47)
 
 Compatibility with other camera models or firmware versions is not guaranteed.
 
@@ -32,6 +32,16 @@ Compatibility with other camera models or firmware versions is not guaranteed.
 
 ### Native eye magnification
 
+- When Android delivers the physical S1 half-press key events, those press/release events are authoritative. ScalarInput key-status polling is used only as a fallback when no Android S1 event stream is available, avoiding stale or temporarily invalid poll states overriding a real half-press.
+- If Sony's asynchronous magnification callback times out, the app retains an "may be active" state instead of assuming the camera rejected the request. Releasing S1 or losing the tracked eye still sends an explicit native magnification stop, so a missed callback cannot leave the preview stuck zoomed.
+- If a magnification request receives no callback within one second, EyeFocus makes at most one automatic reassertion while S1 is still held and a fresh eye or face-centre target is available; it does not depend solely on another eye-landmark callback to trigger that retry.
+- Eye markers clear after 600 ms without fresh eye coordinates, independently of the configurable 3–5 second magnification/subject hold. Missing eye points also reset the eye-position filters so a reacquired subject does not inherit stale coordinates.
+- When Sony supplies a face rectangle but temporarily omits both eye landmarks, native magnification can use the fresh face-rectangle centre as a temporary zoom target. This does not draw an eye marker; real eye coordinates take over as soon as they return. The fallback target expires 1.4 seconds after the last face detection.
+- Diagnostic log entries use local date/time with milliseconds and timezone when the A7 clock is set, followed by readable boot elapsed time (`HH:mm:ss.SSS`). If the camera clock is unset, entries are labelled `CLOCK-UNSET` and retain the readable boot elapsed time instead of showing an incorrect 1970 date. Private-storage fallback logs use the same format.
+- The temporary face-centre magnification target remains eligible for up to 2.2 seconds after the last face detection to bridge brief gaps in Sony eye metadata. S1 diagnostics report whether the request used an eye landmark, a face centre, or had no fresh target, including target age.
+- ScalarInput polling distinguishes an unavailable key status from a released key; an unavailable status is not interpreted as a release.
+- Native magnification levels and ratios are queried once per camera session and cached, keeping repeated face-tracking updates off the camera capability-query path.
+
 The **MAGNIFICATION MODE** setting offers two behaviours:
 
 - **AUTO:** automatically magnifies and tracks the selected detected eye when an eye is available.
@@ -48,6 +58,9 @@ Magnification is performed by the camera's native preview-magnification API. The
 - Estimates local sharpness around each detected eye from preview-frame luminance.
 - Uses a gradient-energy (Tenengrad-style) measurement over a small region around the eye.
 - Uses the Android camera preview callback when supported and a Sony `CameraSequence` JPEG-preview path as a fallback when the Android callback does not deliver frames.
+- The Sony preview worker reuses its compressed-frame buffer and a small eye-region pixel buffer to reduce per-frame allocation and JNI pixel-read overhead.
+- If Android recreates the preview surface while CameraEx remains open, EyeFocus restarts the preview after the previous asynchronous preview-reader shutdown completes.
+- The Sony sharpness-preview fallback is re-armed after each still-capture preview restart, so a body that omits Android preview callbacks can resume eye-sharpness feedback after a photograph.
 - Displays separate left- and right-eye sharpness scores in the Live View status area.
 - Colour-codes the eye markers: green indicates the current sharpness estimate has reached the app's threshold; amber indicates tracking / not currently classified as sharp; purple marks the secondary eye.
 
@@ -82,7 +95,9 @@ This is **not** the newer ISO Auto Min. SS V12 API, which is not available in th
 - Uses Sony `CameraEx.startDirectShutter()` when the camera firmware exposes it, allowing the camera's own drive mode to handle physical S2 capture and continuous bursts.
 - While S2 is held, EyeFocus pauses face/eye tracking and preview-analysis work without restarting the camera preview between individual exposures.
 - After S2 is released and the final shutter callback has settled, EyeFocus restarts face detection and resumes face/eye acquisition.
+- Android S2 press/release events are authoritative once delivered; ScalarInput key-status polling is retained only as a fallback when the Android event stream is unavailable. This prevents a stale poll from ending a continuous-shutter burst early or handling the same release twice.
 - If native direct-shutter mode is unavailable, the app falls back to the EyeFocus-managed `CameraEx.burstableTakePicture()` capture loop.
+- Managed still capture waits asynchronously for the Sony preview reader to release its sequence before requesting the exposure. CameraSequence shutdown is owned by its worker and does not block the camera/UI thread.
 - Native magnification requests have a bounded callback watchdog. If Sony fails to deliver a state-change callback, EyeFocus clears the stale pending flag so later valid eye updates can retry rather than getting permanently blocked.
 - Records the requested and read-back minimum-shutter value, ISO, and shutter-speed information around capture for diagnostics.
 
@@ -101,17 +116,16 @@ The compact three-line status HUD shows the current state message, left/right sh
 
 Pressing the camera's **MENU** key opens the camera menu. EyeFocus hides its overlay and status HUD while the native menu is open, then restores them when the menu is closed.
 
-### Diagnostics and logging
+### Automatic diagnostic logging
 
-- From the main menu, **long-press DELETE** (about 850 ms) to open the diagnostics screen.
-- Displays a diagnostic camera preview and reports preview configuration, focus mode, supported face-detection modes, and native magnification levels.
-- The full shutter key (S2) runs a short native magnification test; DELETE returns to the main menu.
-- Records application events, camera/runtime capabilities, face and eye callbacks, preview availability, sharpness-state changes, magnification callbacks, exposure state, and exceptions.
-- Routine log messages are queued to a background writer to avoid synchronous file I/O on the camera/UI thread. Exception records are still written synchronously and synced to storage.
-- Writes the diagnostic log directly to **`/mnt/sdcard/LOG/log.txt`**. If shared storage cannot be used, the app falls back to its private app-storage log.
-- The diagnostic screen includes last-session performance measurements: face callback rate, processed/coalesced updates, face-processing time, preview-frame rates, sharpness-calculation time, magnification callback latency, and capture-to-preview recovery time.
-- The diagnostic screen shows the resolved log path. The file can be copied from the camera's SD-card storage for troubleshooting.
-
+- A new diagnostic file is created automatically every time EyeFocus is launched from its main launcher screen. Filenames are strictly sequential: **`log001.txt`**, **`log002.txt`**, **`log003.txt`**, and so on. They contain only letters and digits plus the `.txt` extension; no underscores or hyphens are used.
+- The files are stored under **`/mnt/sdcard/SonyEye/`** when shared storage is writable. The app writes and syncs the session header immediately during startup, before returning to the main menu, so the file does not depend on a later confirmation or delayed log-queue flush.
+- Each launch gets its own file. The logger checks existing files, including its rotated segment and private-storage fallback, before selecting the next available number. Existing logs are never appended to or overwritten.
+- Automatic logging records application lifecycle, camera, face/eye tracking, preview, sharpness, magnification, exposure, shutter, performance, warnings, exceptions and crash diagnostics.
+- Hold **DELETE for about 850 ms** in the main menu or Live View to open the logging control. When logging is active, it asks **“Do you want to STOP logging?”**; after a manual stop, it offers **“Do you want to START logging?”**. **YES is focused by default** for the camera's directional controls.
+- Stopping writes a session-end marker, flushes pending entries and syncs the active file before disabling the writer and restoring the previous uncaught-exception handler. Confirmed application exit also requests a final flush and stop.
+- If shared storage cannot be written, the logger uses a per-launch private app-storage fallback. A startup message reports the actual log path; private fallback files are under the app's internal storage and are not directly visible over USB.
+- Files larger than about 1 MB rotate to a matching per-log `.previous.txt` segment, retaining the current file and one previous segment.
 ## Main-menu settings
 
 The menu provides:
@@ -137,7 +151,7 @@ Application preferences are stored locally by Android SharedPreferences and rema
 - **ENTER:** activate the selected item.
 - **S1 / S2:** open Live View.
 - **PLAY:** open the latest-photo preview.
-- **DELETE held for about 850 ms:** open diagnostics.
+- **DELETE held for about 850 ms:** confirm START / STOP diagnostic logging (YES is the default selection).
 - **DELETE twice within one second:** request app exit and show the confirmation dialog.
 
 ### Live View
@@ -147,12 +161,6 @@ Application preferences are stored locally by Android SharedPreferences and rema
 - **Hold S2:** continue requesting frames.
 - **PLAY:** open the latest-photo preview.
 - **MENU:** show or hide the camera's native menu.
-
-### Diagnostics
-
-- **S2:** run the native preview-magnification test.
-- **ENTER:** display the current diagnostic-log path.
-- **DELETE:** return to the main menu.
 
 ## Build
 

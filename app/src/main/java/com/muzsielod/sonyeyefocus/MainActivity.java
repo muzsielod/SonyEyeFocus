@@ -14,12 +14,11 @@ import android.view.WindowManager;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import com.sony.scalar.sysutil.ScalarInput;
 
 public final class MainActivity extends Activity {
-    private static final long DELETE_LONG_PRESS_MS = 850L;
-
     private final Handler handler = new Handler();
     private final TextView[] rows = new TextView[10];
     private LinearLayout menu;
@@ -35,15 +34,25 @@ public final class MainActivity extends Activity {
         public void run() {
             if (!deleteIsDown || isFinishing()) return;
             deleteLongPressed = true;
-            AppLog.write(MainActivity.this, "Menu long-press Delete: opening diagnostics");
-            startActivity(new Intent(MainActivity.this, DiagnosticActivity.class));
+            AppExit.resetDeleteSequence();
+            LoggingSessionDialog.show(MainActivity.this);
         }
     };
 
     @Override
     public void onCreate(Bundle state) {
         super.onCreate(state);
-        AppLog.installCrashHandler(this);
+        AppLog.beginApplicationRun(this);
+        if (!AppLog.isLoggingEnabled()) {
+            if (AppLog.startSession(this)) {
+                Toast.makeText(this, "Diagnostic log created: " + AppLog.filePath(this),
+                        Toast.LENGTH_LONG).show();
+            } else {
+                Toast.makeText(this, "Could not create diagnostic log. Check storage.",
+                        Toast.LENGTH_LONG).show();
+            }
+        }
+        if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this, "MainActivity created");
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         getWindow().setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN,
                 WindowManager.LayoutParams.FLAG_FULLSCREEN);
@@ -97,7 +106,7 @@ public final class MainActivity extends Activity {
         footer = new TextView(this);
         footer.setTextColor(Color.LTGRAY);
         footer.setTextSize(13);
-        footer.setText("UP/DOWN or SCROLL WHEEL: select   LEFT/RIGHT: change   ENTER: open\nS1/S2: Live View   PLAY: view last photo   DELETE twice: exit");
+        footer.setText("UP/DOWN: select   LEFT/RIGHT: change   ENTER: open\nS1/S2: Live View   PLAY: photo   DELETE×2: exit   hold: logging");
         root.addView(footer, new LinearLayout.LayoutParams(-1, 45));
         setContentView(root);
     }
@@ -199,12 +208,12 @@ public final class MainActivity extends Activity {
     private void startLiveView() {
         if (liveViewOpening) return;
         liveViewOpening = true;
-        AppLog.write(this, "Starting Live View from menu shutter/selection");
+        if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this, "Starting Live View from menu shutter/selection");
         try {
             startActivity(new Intent(this, LiveViewActivity.class));
         } catch (Throwable error) {
             liveViewOpening = false;
-            AppLog.write(this, "Could not open Live View from main menu: " + error);
+            if (AppLog.isLoggingEnabled()) AppLog.writeWarning(this, "Could not open Live View from main menu: " + error);
         }
     }
 
@@ -212,7 +221,8 @@ public final class MainActivity extends Activity {
         AppExit.resetDeleteSequence();
         AppExit.confirmExit(this, new Runnable() {
             public void run() {
-                AppLog.write(MainActivity.this, "Application exit confirmed from menu");
+                AppLog.stopSession(MainActivity.this);
+                if (AppLog.isLoggingEnabled()) AppLog.writeEvent(MainActivity.this, "Application exit confirmed from menu");
                 finish();
             }
         });
@@ -227,7 +237,7 @@ public final class MainActivity extends Activity {
             startActivity(intent);
         } catch (Throwable error) {
             photoViewerOpening = false;
-            AppLog.writeException(this, "Could not open last-photo viewer", error);
+            if (AppLog.isLoggingEnabled()) AppLog.writeException(this, "Could not open last-photo viewer", error);
         }
     }
 
@@ -272,15 +282,16 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this, "MainActivity resumed");
         if (AppExit.consumeExitWhenMainResumes()) {
-            AppLog.write(this, "Application exit confirmed from Live View");
+            if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this, "Application exit confirmed from Live View");
             finish();
             return;
         }
         SonyAppInfo.notifyShooting(this);
         liveViewOpening = false;
         photoViewerOpening = false;
-        // The long-press opens another Activity while Delete may still be held.
+        // The confirmation dialog may appear while Delete is still held.
         handler.removeCallbacks(deleteLongPress);
         deleteIsDown = false;
         renderMenu();
@@ -288,6 +299,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this, "MainActivity paused");
         handler.removeCallbacks(deleteLongPress);
         super.onPause();
     }
@@ -365,7 +377,7 @@ public final class MainActivity extends Activity {
             if (!deleteIsDown && event.getRepeatCount() == 0) {
                 deleteIsDown = true;
                 deleteLongPressed = false;
-                handler.postDelayed(deleteLongPress, DELETE_LONG_PRESS_MS);
+                handler.postDelayed(deleteLongPress, LoggingSessionDialog.LONG_PRESS_MS);
             }
             return true;
         }

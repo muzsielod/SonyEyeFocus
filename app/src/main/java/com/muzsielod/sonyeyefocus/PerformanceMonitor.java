@@ -32,6 +32,16 @@ final class PerformanceMonitor {
     private static long captureRecoveryMaxMs;
     private static long pendingCaptureAt;
 
+    private static long nativeDirectBursts;
+    private static long nativeDirectFrames;
+    private static long nativeDirectBurstTotalMs;
+    private static long nativeDirectBurstMaxMs;
+    private static long pendingNativeDirectStartedAt;
+    private static long pendingNativeDirectFrames;
+    private static long nativeDirectFrameIntervals;
+    private static long nativeDirectFrameIntervalTotalMs;
+    private static long pendingNativeDirectLastFrameAt;
+
     private PerformanceMonitor() {}
 
     static synchronized void reset() {
@@ -47,6 +57,11 @@ final class PerformanceMonitor {
         captures = captureRecoveryTotalMs = captureRecoveryMaxMs = 0L;
         captureRecoveryCount = 0L;
         pendingCaptureAt = 0L;
+        nativeDirectBursts = nativeDirectFrames = 0L;
+        nativeDirectBurstTotalMs = nativeDirectBurstMaxMs = 0L;
+        pendingNativeDirectStartedAt = pendingNativeDirectFrames = 0L;
+        nativeDirectFrameIntervals = nativeDirectFrameIntervalTotalMs = 0L;
+        pendingNativeDirectLastFrameAt = 0L;
     }
 
     static synchronized void recordFaceCallback(long now) {
@@ -111,6 +126,32 @@ final class PerformanceMonitor {
         pendingCaptureAt = 0L;
     }
 
+    static synchronized void recordNativeDirectShutterStarted(long now) {
+        nativeDirectBursts++;
+        pendingNativeDirectStartedAt = now;
+        pendingNativeDirectFrames = 0L;
+    }
+
+    static synchronized void recordNativeDirectShutterFrame(long now) {
+        nativeDirectFrames++;
+        if (pendingNativeDirectLastFrameAt > 0L) {
+            nativeDirectFrameIntervalTotalMs += Math.max(0L, now - pendingNativeDirectLastFrameAt);
+            nativeDirectFrameIntervals++;
+        }
+        pendingNativeDirectLastFrameAt = now;
+        pendingNativeDirectFrames++;
+    }
+
+    static synchronized void recordNativeDirectShutterStopped(long now) {
+        if (pendingNativeDirectStartedAt <= 0L) return;
+        long duration = Math.max(0L, now - pendingNativeDirectStartedAt);
+        nativeDirectBurstTotalMs += duration;
+        nativeDirectBurstMaxMs = Math.max(nativeDirectBurstMaxMs, duration);
+        pendingNativeDirectStartedAt = 0L;
+        pendingNativeDirectFrames = 0L;
+        pendingNativeDirectLastFrameAt = 0L;
+    }
+
     static synchronized String summary() {
         StringBuilder text = new StringBuilder();
         text.append("LAST LIVE VIEW PERFORMANCE (session averages)\n");
@@ -137,6 +178,15 @@ final class PerformanceMonitor {
                 .append(avg(captureRecoveryTotalMs, capturesWithRecovery())).append("/")
                 .append(captureRecoveryMaxMs).append(" ms");
         if (pendingCaptureAt > 0L) text.append(" (pending)");
+        text.append("\nNative direct shutter: ").append(nativeDirectBursts)
+                .append(" bursts, ").append(nativeDirectFrames).append(" frames; duration avg/max ")
+                .append(avg(nativeDirectBurstTotalMs,
+                        nativeDirectBursts - (pendingNativeDirectStartedAt > 0L ? 1L : 0L)))
+                .append("/").append(nativeDirectBurstMaxMs).append(" ms; average frame interval ")
+                .append(avg(nativeDirectFrameIntervalTotalMs, nativeDirectFrameIntervals))
+                .append(" ms");
+        if (pendingNativeDirectStartedAt > 0L) text.append(" (burst active, ")
+                .append(pendingNativeDirectFrames).append(" frames)");
         return text.toString();
     }
 

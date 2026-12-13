@@ -55,11 +55,11 @@ final class SonyAppInfo {
         intent.putExtra("resume_key", resumeKeys);
         try {
             context.sendBroadcast(intent);
-            AppLog.write(context, "Sony AppInfo registered: " + largeCategory + "/"
+            if (AppLog.isLoggingEnabled()) AppLog.write(context, "Sony AppInfo registered: " + largeCategory + "/"
                     + smallCategory + " class=" + MainActivity.class.getName()
                     + " playbackScanCode=" + SCAN_CODE_PLAYBACK);
         } catch (Throwable error) {
-            AppLog.writeException(context, "Sony AppInfo registration failed", error);
+            if (AppLog.isLoggingEnabled()) AppLog.writeException(context, "Sony AppInfo registration failed", error);
         }
     }
 }
