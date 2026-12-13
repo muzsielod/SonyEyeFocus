@@ -233,6 +233,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private boolean polledHalfShutterPressed;
     private boolean magnified;
     private boolean magnificationRequestPending;
+    private Runnable magnificationRequestTimeout;
+    private int magnificationRequestSequence;
     private int magnificationChoice;
     private int selectedMagnificationLevel = -1;
     private int magnificationFactor = 100;
@@ -449,10 +451,13 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     if (source != cameraEx) return;
                     if (enabled && ((halfPressMagnificationEnabled && !halfShutterHeld)
                             || capturing || shutterSequenceActive || cameraMenuOpen)) {
+                        AppLog.write(LiveViewActivity.this,
+                                "Ignoring late magnification-on callback because its trigger is no longer active");
                         try { source.stopPreviewMagnification(); } catch (Throwable ignored) {}
                         clearMagnificationState();
                         return;
                     }
+                    cancelMagnificationRequestTimeout();
                     if (magnificationRequestPending) {
                         PerformanceMonitor.recordMagnificationCallback(SystemClock.uptimeMillis());
                     }
@@ -1765,6 +1770,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         queuedShutterPresses = 0;
         if (magnificationStopTimeout != null) handler.removeCallbacks(magnificationStopTimeout);
         magnificationStopTimeout = null;
+        cancelMagnificationRequestTimeout();
         pendingCaptureAfterMagnificationStop = null;
         stopSonyPreviewReader();
         if (cameraEx != null) {
@@ -2109,6 +2115,44 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 smoothedMagnificationEye.y);
     }
 
+    private static final long MAGNIFICATION_CALLBACK_TIMEOUT_MS = 1000L;
+
+    private void cancelMagnificationRequestTimeout() {
+        magnificationRequestSequence++;
+        if (magnificationRequestTimeout != null) {
+            handler.removeCallbacks(magnificationRequestTimeout);
+            magnificationRequestTimeout = null;
+        }
+    }
+
+    private void scheduleMagnificationRequestTimeout() {
+        cancelMagnificationRequestTimeout();
+        final int requestId = magnificationRequestSequence;
+        magnificationRequestTimeout = new Runnable() {
+            public void run() {
+                if (requestId != magnificationRequestSequence
+                        || !magnificationRequestPending) return;
+                magnificationRequestTimeout = null;
+                magnificationRequestPending = false;
+                magnified = false;
+                magnificationFactor = 100;
+                selectedMagnificationLevel = -1;
+                magnificationEye = null;
+                lastMagnifierUpdateAt = 0L;
+                smoothedMagnificationEye = null;
+                AppLog.write(LiveViewActivity.this,
+                        "Native magnification callback timed out after "
+                        + MAGNIFICATION_CALLBACK_TIMEOUT_MS
+                        + "ms; pending state cleared so eye tracking can retry");
+                // Do not call stopPreviewMagnification here: the camera may have
+                // applied the request but lost only the callback. A fresh eye update
+                // can safely reassert the requested level/centre.
+            }
+        };
+        handler.postDelayed(magnificationRequestTimeout,
+                MAGNIFICATION_CALLBACK_TIMEOUT_MS);
+    }
+
     private void setMagnificationAtLevel(int level, int x, int y) {
         if (cameraEx == null || (halfPressMagnificationEnabled && !halfShutterHeld)
                 || capturing || shutterSequenceActive || cameraMenuOpen) return;
@@ -2121,6 +2165,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     Integer.valueOf(nextX), Integer.valueOf(nextY)));
             PerformanceMonitor.recordMagnificationRequest(SystemClock.uptimeMillis());
             magnificationRequestPending = true;
+            scheduleMagnificationRequestTimeout();
             selectedMagnificationLevel = level;
             magnificationFactor = factor;
             magnifierLimit = limit;
@@ -2139,6 +2184,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private void clearMagnificationState() {
+        cancelMagnificationRequestTimeout();
         magnified = false;
         magnificationRequestPending = false;
         magnificationFactor = 100;
