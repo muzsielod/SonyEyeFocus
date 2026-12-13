@@ -38,13 +38,13 @@ public final class PhotoViewerActivity extends Activity {
             boolean pressed = isPlaybackKeyPressed();
             boolean halfShutterPressed = isHalfShutterPressed();
             if (pressed && !polledPlaybackKeyPressed) {
-                AppLog.write(PhotoViewerActivity.this,
+                AppLog.writeEvent(PhotoViewerActivity.this,
                         "PLAY detected in photo viewer; returning to capture");
                 returnToCapture();
                 return;
             }
             if (halfShutterPressed && !polledHalfShutterPressed) {
-                AppLog.write(PhotoViewerActivity.this,
+                AppLog.writeEvent(PhotoViewerActivity.this,
                         "Half-press shutter detected by ScalarInput polling; returning to Live View");
                 returnToCapture();
                 return;
@@ -221,7 +221,7 @@ public final class PhotoViewerActivity extends Activity {
 
 
     private void returnToCapture() {
-        AppLog.write(this, "Photo preview closed; returning to shooting activity");
+        AppLog.writeEvent(this, "Photo preview closed; returning to shooting activity");
         if (getIntent().getBooleanExtra(EXTRA_RETURN_TO_LIVE_VIEW, false)) {
             startActivity(new android.content.Intent(this, LiveViewActivity.class));
         }
