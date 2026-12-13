@@ -48,6 +48,7 @@ Magnification is performed by the camera's native preview-magnification API. The
 - Estimates local sharpness around each detected eye from preview-frame luminance.
 - Uses a gradient-energy (Tenengrad-style) measurement over a small region around the eye.
 - Uses the Android camera preview callback when supported and a Sony `CameraSequence` JPEG-preview path as a fallback when the Android callback does not deliver frames.
+- The Sony preview worker reuses its compressed-frame buffer and a small eye-region pixel buffer to reduce per-frame allocation and JNI pixel-read overhead.
 - Displays separate left- and right-eye sharpness scores in the Live View status area.
 - Colour-codes the eye markers: green indicates the current sharpness estimate has reached the app's threshold; amber indicates tracking / not currently classified as sharp; purple marks the secondary eye.
 
@@ -83,6 +84,7 @@ This is **not** the newer ISO Auto Min. SS V12 API, which is not available in th
 - While S2 is held, EyeFocus pauses face/eye tracking and preview-analysis work without restarting the camera preview between individual exposures.
 - After S2 is released and the final shutter callback has settled, EyeFocus restarts face detection and resumes face/eye acquisition.
 - If native direct-shutter mode is unavailable, the app falls back to the EyeFocus-managed `CameraEx.burstableTakePicture()` capture loop.
+- Managed still capture waits asynchronously for the Sony preview reader to release its sequence before requesting the exposure. CameraSequence shutdown is owned by its worker and does not block the camera/UI thread.
 - Native magnification requests have a bounded callback watchdog. If Sony fails to deliver a state-change callback, EyeFocus clears the stale pending flag so later valid eye updates can retry rather than getting permanently blocked.
 - Records the requested and read-back minimum-shutter value, ISO, and shutter-speed information around capture for diagnostics.
 
