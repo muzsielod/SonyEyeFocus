@@ -7,6 +7,7 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Process;
+import android.os.SystemClock;
 import android.util.Log;
 
 import java.io.BufferedReader;
@@ -91,7 +92,7 @@ final class AppLog {
         StringBuilder header = new StringBuilder();
         header.append("============================================================\n");
         header.append("SONY EYEFOCUS SESSION START\n");
-        header.append("Time: ").append(readableTime(System.currentTimeMillis())).append('\n');
+        header.append("Clock: ").append(readableTime()).append('\n');
         header.append("Package: ").append(context == null ? "unknown" : context.getPackageName()).append('\n');
         try {
             PackageInfo info = context.getPackageManager().getPackageInfo(
@@ -122,12 +123,18 @@ final class AppLog {
         writeEvent(context, header.toString());
     }
 
-    private static String readableTime(long millis) {
+    private static String readableTime() {
+        long wallClock = System.currentTimeMillis();
+        long elapsed = SystemClock.elapsedRealtime();
+        if (wallClock < 1577836800000L) {
+            return "device wall clock not set; elapsed since boot="
+                    + elapsed + "ms";
+        }
         try {
             return new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS Z", Locale.US)
-                    .format(new Date(millis));
+                    .format(new Date(wallClock)) + "; elapsed since boot=" + elapsed + "ms";
         } catch (Throwable ignored) {
-            return String.valueOf(millis);
+            return "wallClock=" + wallClock + "; elapsed since boot=" + elapsed + "ms";
         }
     }
 
@@ -185,7 +192,7 @@ final class AppLog {
     }
 
     private static String formatEntry(String message) {
-        return System.currentTimeMillis() + " [" + Thread.currentThread().getName()
+        return SystemClock.elapsedRealtime() + "ms [" + Thread.currentThread().getName()
                 + "] " + message + "\n";
     }
 
