@@ -589,11 +589,14 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     if (enabled) {
                         if (AppLog.isLoggingEnabled()) AppLog.write(LiveViewActivity.this,
                                 (halfPressMagnificationEnabled ? "Half-press" : "Automatic")
-                                        + " native eye magnification confirmed: level=" + level
+                                        + (petFaceFallbackActive ? " native face-centre magnification confirmed: level="
+                                                : " native eye magnification confirmed: level=") + level
                                         + " factor=" + factor + " center=("
                                         + magnifierX + "," + magnifierY + ")");
-                        updateStatus(halfPressMagnificationEnabled
-                                ? "Half-press focus assist active" : "Automatic eye tracking active");
+                        updateStatus(petFaceFallbackActive
+                                ? "PET face-centre focus assist active"
+                                : (halfPressMagnificationEnabled
+                                    ? "Half-press focus assist active" : "Automatic eye tracking active"));
                     } else {
                         magnificationEye = null;
                         updateStatus(halfPressMagnificationEnabled && halfShutterHeld
@@ -2901,7 +2904,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                             Point retryTarget = currentMagnificationTarget(SystemClock.uptimeMillis());
                             if (retryTarget == null) return;
                             if (AppLog.isLoggingEnabled()) AppLog.writeEvent(LiveViewActivity.this,
-                                    "Reasserting native eye magnification after missing callback (one bounded retry)");
+                                    "Reasserting native " + (petFaceFallbackActive ? "face-centre" : "eye")
+                                    + " magnification after missing callback (one bounded retry)");
                             updateEyeMagnification(copyPoint(retryTarget));
                         }
                     }, MAGNIFICATION_RETRY_DELAY_MS);
@@ -2945,7 +2949,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             magnificationEye = copyPoint(smoothedMagnificationEye);
             lastMagnifierUpdateAt = SystemClock.uptimeMillis();
             if (AppLog.isLoggingEnabled()) AppLog.write(this, (halfPressMagnificationEnabled ? "Half-press" : "Automatic")
-                    + " eye magnification request level=" + level
+                    + (petFaceFallbackActive ? " face-centre" : " eye")
+                    + " magnification request level=" + level
                     + " factor=" + factor + " center=(" + nextX + "," + nextY + ")"
                     + " apiCallMs=" + (requestReturnedAt - requestStartedAt));
         } catch (Throwable error) {
