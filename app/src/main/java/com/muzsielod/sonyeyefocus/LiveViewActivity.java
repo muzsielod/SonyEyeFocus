@@ -1273,8 +1273,10 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     }
                 } else {
                     throw new IllegalStateException("CameraSequence format=256 was not JPEG; size="
-                            + size + " header=" + hexByte(jpeg[0]) + " " + hexByte(jpeg[1])
-                            + " " + hexByte(jpeg[2]) + " " + hexByte(jpeg[3]));
+                            + size + " header=" + hexByte(previewJpegBuffer[0]) + " "
+                            + hexByte(previewJpegBuffer[1]) + " "
+                            + hexByte(previewJpegBuffer[2]) + " "
+                            + hexByte(previewJpegBuffer[3]));
                 }
             }
         } catch (Throwable error) {
