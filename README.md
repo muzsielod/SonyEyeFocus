@@ -10,7 +10,7 @@ The target camera is the original ILCE-7 running firmware 3.20 in the Sony PlayM
 - **Target firmware:** 3.20
 - **Runtime:** Sony PlayMemories / Scalar Android environment
 - **Installation:** PMCA-RE
-- **Current app version:** 0.9.13 (version code 24)
+- **Current app version:** 0.9.18 (version code 29)
 
 Compatibility with other camera models or firmware versions is not guaranteed.
 
@@ -26,6 +26,7 @@ Compatibility with other camera models or firmware versions is not guaranteed.
   - **SUBJECT LEFT**
   - **SUBJECT RIGHT**
 - Provides **LOW**, **MEDIUM**, and **HIGH** tracking-sensitivity settings. These adjust how quickly the magnifier follows eye-position changes.
+- Provides an optional **SUBJECT LOCK** setting. When enabled, the first selected FaceInfo subject is retained by its Sony face ID; EyeFocus will not jump to another detected person until the locked face returns or the configured eye-loss hold interval expires. It is OFF by default.
 - Provides an **eye-loss hold time** of 3, 4, or 5 seconds. **UNLIMITED (UNTIL SHUTTER)** keeps the last magnified position until the shutter is pressed.
 - The app currently uses Sony's human face-detection metadata only. Software pet-eye detection is not included.
 
@@ -105,7 +106,9 @@ Pressing the camera's **MENU** key opens the camera menu. EyeFocus hides its ove
 - Displays a diagnostic camera preview and reports preview configuration, focus mode, supported face-detection modes, and native magnification levels.
 - The full shutter key (S2) runs a short native magnification test; DELETE returns to the main menu.
 - Records application events, camera/runtime capabilities, face and eye callbacks, preview availability, sharpness-state changes, magnification callbacks, exposure state, and exceptions.
-- Writes the diagnostic log directly to **`/mnt/sdcard/LOG/log.txt`**, flushing and syncing each append. If shared storage cannot be used, the app falls back to its private app-storage log.
+- Routine log messages are queued to a background writer to avoid synchronous file I/O on the camera/UI thread. Exception records are still written synchronously and synced to storage.
+- Writes the diagnostic log directly to **`/mnt/sdcard/LOG/log.txt`**. If shared storage cannot be used, the app falls back to its private app-storage log.
+- The diagnostic screen includes last-session performance measurements: face callback rate, processed/coalesced updates, face-processing time, preview-frame rates, sharpness-calculation time, magnification callback latency, and capture-to-preview recovery time.
 - The diagnostic screen shows the resolved log path. The file can be copied from the camera's SD-card storage for troubleshooting.
 
 ## Main-menu settings
@@ -120,6 +123,7 @@ The menu provides:
 | EYE SELECTION | AUTO / SUBJECT LEFT / SUBJECT RIGHT |
 | TRACKING SENSITIVITY | LOW / MEDIUM / HIGH |
 | EYE-LOSS HOLD TIME | 3s / 4s / 5s / UNLIMITED (UNTIL SHUTTER) |
+| SUBJECT LOCK | OFF / ON (retain the first detected subject by FaceInfo ID) |
 
 Application preferences are stored locally by Android SharedPreferences and remain saved between app sessions.
 
