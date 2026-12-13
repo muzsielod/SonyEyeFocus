@@ -18,8 +18,6 @@ import android.widget.TextView;
 import com.sony.scalar.sysutil.ScalarInput;
 
 public final class MainActivity extends Activity {
-    private static final long DELETE_LONG_PRESS_MS = 850L;
-
     private final Handler handler = new Handler();
     private final TextView[] rows = new TextView[10];
     private LinearLayout menu;
@@ -43,7 +41,7 @@ public final class MainActivity extends Activity {
     @Override
     public void onCreate(Bundle state) {
         super.onCreate(state);
-        AppLog.writeEvent(this, "MainActivity created; process logger was initialized by Application");
+        AppLog.writeEvent(this, "MainActivity created");
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         getWindow().setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN,
                 WindowManager.LayoutParams.FLAG_FULLSCREEN);
@@ -212,6 +210,7 @@ public final class MainActivity extends Activity {
         AppExit.resetDeleteSequence();
         AppExit.confirmExit(this, new Runnable() {
             public void run() {
+                AppLog.stopSession(MainActivity.this);
                 AppLog.writeEvent(MainActivity.this, "Application exit confirmed from menu");
                 finish();
             }
@@ -281,7 +280,7 @@ public final class MainActivity extends Activity {
         SonyAppInfo.notifyShooting(this);
         liveViewOpening = false;
         photoViewerOpening = false;
-        // The long-press opens another Activity while Delete may still be held.
+        // The confirmation dialog may appear while Delete is still held.
         handler.removeCallbacks(deleteLongPress);
         deleteIsDown = false;
         renderMenu();
@@ -367,7 +366,7 @@ public final class MainActivity extends Activity {
             if (!deleteIsDown && event.getRepeatCount() == 0) {
                 deleteIsDown = true;
                 deleteLongPressed = false;
-                handler.postDelayed(deleteLongPress, DELETE_LONG_PRESS_MS);
+                handler.postDelayed(deleteLongPress, LoggingSessionDialog.LONG_PRESS_MS);
             }
             return true;
         }
