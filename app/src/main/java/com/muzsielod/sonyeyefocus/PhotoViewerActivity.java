@@ -38,13 +38,13 @@ public final class PhotoViewerActivity extends Activity {
             boolean pressed = isPlaybackKeyPressed();
             boolean halfShutterPressed = isHalfShutterPressed();
             if (pressed && !polledPlaybackKeyPressed) {
-                AppLog.writeEvent(PhotoViewerActivity.this,
+                if (AppLog.isLoggingEnabled()) AppLog.writeEvent(PhotoViewerActivity.this,
                         "PLAY detected in photo viewer; returning to capture");
                 returnToCapture();
                 return;
             }
             if (halfShutterPressed && !polledHalfShutterPressed) {
-                AppLog.writeEvent(PhotoViewerActivity.this,
+                if (AppLog.isLoggingEnabled()) AppLog.writeEvent(PhotoViewerActivity.this,
                         "Half-press shutter detected by ScalarInput polling; returning to Live View");
                 returnToCapture();
                 return;
@@ -125,7 +125,7 @@ public final class PhotoViewerActivity extends Activity {
                     if (bitmap == null) {
                         throw new IllegalStateException("Could not decode the screen-nail preview");
                     }
-                    AppLog.write(PhotoViewerActivity.this,
+                    if (AppLog.isLoggingEnabled()) AppLog.write(PhotoViewerActivity.this,
                             "Photo preview orientation left unchanged: metadata="
                                     + imageInfo.getOrientation() + " raw="
                                     + bitmap.getWidth() + "x" + bitmap.getHeight()
@@ -221,7 +221,7 @@ public final class PhotoViewerActivity extends Activity {
 
 
     private void returnToCapture() {
-        AppLog.writeEvent(this, "Photo preview closed; returning to shooting activity");
+        if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this, "Photo preview closed; returning to shooting activity");
         if (getIntent().getBooleanExtra(EXTRA_RETURN_TO_LIVE_VIEW, false)) {
             startActivity(new android.content.Intent(this, LiveViewActivity.class));
         }
