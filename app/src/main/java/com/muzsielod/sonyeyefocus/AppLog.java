@@ -74,7 +74,10 @@ final class AppLog {
                 if (!drainScheduled) {
                     drainScheduled = true;
                     queued = writerHandler.post(drainRunnable);
-                    if (!queued) drainScheduled = false;
+                    if (!queued) {
+                        drainScheduled = false;
+                        PENDING.remove(PENDING.size() - 1);
+                    }
                 } else {
                     queued = true;
                 }
