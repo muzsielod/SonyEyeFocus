@@ -28,7 +28,7 @@ final class AppLog {
     private static final int MAX_PENDING_ENTRIES = 512;
     private static final long MAX_LOG_FILE_BYTES = 1024L * 1024L;
     private static final int MAX_LOG_READ_BYTES = 256 * 1024;
-    private static final int MAX_BATCH_CHARS = 300 * 1024;
+    private static final int MAX_BATCH_CHARS = 200 * 1024;
 
     private static final Object QUEUE_LOCK = new Object();
     private static final Object FILE_LOCK = new Object();
