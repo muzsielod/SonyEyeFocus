@@ -41,7 +41,7 @@ public final class MainActivity extends Activity {
     @Override
     public void onCreate(Bundle state) {
         super.onCreate(state);
-        AppLog.writeEvent(this, "MainActivity created");
+        if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this, "MainActivity created");
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         getWindow().setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN,
                 WindowManager.LayoutParams.FLAG_FULLSCREEN);
@@ -197,7 +197,7 @@ public final class MainActivity extends Activity {
     private void startLiveView() {
         if (liveViewOpening) return;
         liveViewOpening = true;
-        AppLog.writeEvent(this, "Starting Live View from menu shutter/selection");
+        if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this, "Starting Live View from menu shutter/selection");
         try {
             startActivity(new Intent(this, LiveViewActivity.class));
         } catch (Throwable error) {
@@ -211,7 +211,7 @@ public final class MainActivity extends Activity {
         AppExit.confirmExit(this, new Runnable() {
             public void run() {
                 AppLog.stopSession(MainActivity.this);
-                AppLog.writeEvent(MainActivity.this, "Application exit confirmed from menu");
+                if (AppLog.isLoggingEnabled()) AppLog.writeEvent(MainActivity.this, "Application exit confirmed from menu");
                 finish();
             }
         });
@@ -271,9 +271,9 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        AppLog.writeEvent(this, "MainActivity resumed");
+        if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this, "MainActivity resumed");
         if (AppExit.consumeExitWhenMainResumes()) {
-            AppLog.writeEvent(this, "Application exit confirmed from Live View");
+            if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this, "Application exit confirmed from Live View");
             finish();
             return;
         }
@@ -288,7 +288,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
-        AppLog.writeEvent(this, "MainActivity paused");
+        if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this, "MainActivity paused");
         handler.removeCallbacks(deleteLongPress);
         super.onPause();
     }
