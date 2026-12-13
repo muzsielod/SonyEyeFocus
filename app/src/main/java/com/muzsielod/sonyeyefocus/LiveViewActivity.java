@@ -2298,6 +2298,16 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getAction() == KeyEvent.ACTION_DOWN
+                && isKey(event, ScalarInput.ISV_KEY_S2, KeyEvent.KEYCODE_CAMERA)
+                && nativeDirectShutterEnabled) {
+            // Record the press before forwarding it, then let Activity/firmware
+            // dispatch deliver the hardware S2 event to CameraEx DirectShutter.
+            if (event.getRepeatCount() == 0 && !shutterHeld) {
+                beginNativeDirectShutterSequence();
+            }
+            return super.dispatchKeyEvent(event);
+        }
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
             if (isKey(event, ScalarInput.ISV_KEY_MENU, KeyEvent.KEYCODE_MENU)
                     || isKey(event, ScalarInput.ISV_KEY_SK1, -1)
@@ -2371,11 +2381,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         }
         if (isKey(event, ScalarInput.ISV_KEY_S2, KeyEvent.KEYCODE_CAMERA)) {
             if (nativeDirectShutterEnabled) {
-                if (event.getRepeatCount() == 0) {
+                if (event.getRepeatCount() == 0 && !shutterHeld) {
                     beginNativeDirectShutterSequence();
                 }
-                // Do not swallow S2: CameraEx direct-shutter mode must receive
-                // the hardware press to let the camera's drive mode run a burst.
                 return super.onKeyDown(keyCode, event);
             }
             if (event.getRepeatCount() == 0) {
