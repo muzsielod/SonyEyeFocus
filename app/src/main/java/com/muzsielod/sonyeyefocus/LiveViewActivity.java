@@ -227,6 +227,10 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private boolean cameraPictureReviewTimeSaved;
 
     private List magnificationLevels = new ArrayList();
+    // Native levels and ratios are stable for the lifetime of an open CameraEx.
+    // Cache them here so face callbacks do not repeatedly query the camera API.
+    private int[] magnificationNativeLevels = new int[0];
+    private int[] magnificationRatios = new int[0];
     private boolean halfPressMagnificationEnabled;
     private boolean halfShutterHeld;
     private boolean polledHalfShutterPressed;
@@ -696,7 +700,16 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private void openCameraIfNeeded() {
-        if (!resumed || cameraEx != null || surfaceHolder == null) return;
+        if (!resumed || cameraReleasePending || surfaceHolder == null) return;
+        // SurfaceView can be destroyed and recreated while this Activity remains
+        // alive. In that case CameraEx is still valid, but its preview was stopped.
+        if (cameraEx != null) {
+            if (normalCamera != null && !previewStarted && !capturing
+                    && !shutterSequenceActive) {
+                startPreview();
+            }
+            return;
+        }
         try {
             if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this, "Opening CameraEx with preview and inherited camera settings");
             CameraEx.OpenOptions openOptions = new CameraEx.OpenOptions();
@@ -835,16 +848,32 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             CameraEx.ParametersModifier modifier = cameraEx.createParametersModifier(parameters);
             magnificationLevels = modifier.getSupportedPreviewMagnification();
             cameraEx.setPreviewMagnificationListener(magnificationListener);
+            ArrayList<Integer> cachedLevels = new ArrayList<Integer>();
+            ArrayList<Integer> cachedRatios = new ArrayList<Integer>();
             StringBuilder values = new StringBuilder();
             if (magnificationLevels != null) {
                 for (int i = 0; i < magnificationLevels.size(); i++) {
                     Object value = magnificationLevels.get(i);
                     if (!(value instanceof Integer)) continue;
                     int level = ((Integer) value).intValue();
-                    int ratio = cameraEx.getPreviewMagnificationRatio(level);
-                    if (values.length() > 0) values.append(", ");
-                    values.append(level).append("=>").append(formatFactor(ratio));
+                    try {
+                        int ratio = cameraEx.getPreviewMagnificationRatio(level);
+                        cachedLevels.add(Integer.valueOf(level));
+                        cachedRatios.add(Integer.valueOf(ratio));
+                        if (values.length() > 0) values.append(", ");
+                        values.append(level).append("=>").append(formatFactor(ratio));
+                    } catch (Throwable ratioError) {
+                        if (AppLog.isLoggingEnabled()) AppLog.writeWarning(this,
+                                "Could not query native magnification ratio for level "
+                                        + level + ": " + ratioError);
+                    }
                 }
+            }
+            magnificationNativeLevels = new int[cachedLevels.size()];
+            magnificationRatios = new int[cachedRatios.size()];
+            for (int i = 0; i < cachedLevels.size(); i++) {
+                magnificationNativeLevels[i] = cachedLevels.get(i).intValue();
+                magnificationRatios[i] = cachedRatios.get(i).intValue();
             }
             if (AppLog.isLoggingEnabled()) AppLog.write(this, "Native preview magnification levels: " + values);
             cameraEx.stopPreviewMagnification();
@@ -2192,7 +2221,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private Integer getSelectedMagnificationLevel() {
-        if (magnificationLevels == null || magnificationLevels.size() == 0 || cameraEx == null) return null;
+        if (magnificationNativeLevels.length == 0 || cameraEx == null) return null;
         int target = magnificationChoice == EyeFocusSettings.MAG_2X ? 200
                 : (magnificationChoice == EyeFocusSettings.MAG_4X ? 400
                 : (magnificationChoice == EyeFocusSettings.MAG_5_9X ? 590 : Integer.MAX_VALUE));
@@ -2200,24 +2229,17 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         int smallestDifference = Integer.MAX_VALUE;
         int maximumRatio = Integer.MIN_VALUE;
         Integer maximumLevel = null;
-        for (int i = 0; i < magnificationLevels.size(); i++) {
-            Object value = magnificationLevels.get(i);
-            if (!(value instanceof Integer)) continue;
-            int level = ((Integer) value).intValue();
-            try {
-                int ratio = cameraEx.getPreviewMagnificationRatio(level);
-                if (ratio > maximumRatio) {
-                    maximumRatio = ratio;
-                    maximumLevel = Integer.valueOf(level);
-                }
-                int difference = Math.abs(ratio - target);
-                if (difference < smallestDifference) {
-                    smallestDifference = difference;
-                    selected = Integer.valueOf(level);
-                }
-            } catch (Throwable error) {
-                if (AppLog.isLoggingEnabled()) AppLog.writeWarning(this, "Could not read native magnification ratio for level "
-                        + level + ": " + error);
+        for (int i = 0; i < magnificationNativeLevels.length; i++) {
+            int level = magnificationNativeLevels[i];
+            int ratio = magnificationRatios[i];
+            if (ratio > maximumRatio) {
+                maximumRatio = ratio;
+                maximumLevel = Integer.valueOf(level);
+            }
+            int difference = Math.abs(ratio - target);
+            if (difference < smallestDifference) {
+                smallestDifference = difference;
+                selected = Integer.valueOf(level);
             }
         }
         if (magnificationChoice == EyeFocusSettings.MAG_MAX) {
@@ -2231,6 +2253,11 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private int ratioForLevel(int level) {
+        for (int i = 0; i < magnificationNativeLevels.length; i++) {
+            if (magnificationNativeLevels[i] == level) {
+                return Math.max(100, magnificationRatios[i]);
+            }
+        }
         if (cameraEx == null) return 100;
         try {
             return Math.max(100, cameraEx.getPreviewMagnificationRatio(level));
