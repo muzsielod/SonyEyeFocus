@@ -207,15 +207,42 @@ final class AppLog {
         long wallClock = System.currentTimeMillis();
         long elapsed = SystemClock.elapsedRealtime();
         if (wallClock < 1577836800000L) {
-            return "device wall clock not set; elapsed since boot="
-                    + elapsed + "ms";
+            return "device wall clock not set; boot+"
+                    + formatElapsedDuration(elapsed);
         }
         try {
             return new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS Z", Locale.US)
-                    .format(new Date(wallClock)) + "; elapsed since boot=" + elapsed + "ms";
+                    .format(new Date(wallClock)) + "; boot+"
+                    + formatElapsedDuration(elapsed);
         } catch (Throwable ignored) {
-            return "wallClock=" + wallClock + "; elapsed since boot=" + elapsed + "ms";
+            return "device wall clock unavailable; boot+"
+                    + formatElapsedDuration(elapsed);
         }
+    }
+
+    /**
+     * Human-readable elapsed time since Android boot. Kept alongside wall-clock
+     * timestamps so callback latency and event ordering remain diagnosable even
+     * when the camera clock is unset or adjusted during a logging session.
+     */
+    private static String formatElapsedDuration(long elapsedMillis) {
+        long value = Math.max(0L, elapsedMillis);
+        long hours = value / 3600000L;
+        long minutes = (value / 60000L) % 60L;
+        long seconds = (value / 1000L) % 60L;
+        long millis = value % 1000L;
+        return twoDigits(hours) + ":" + twoDigits(minutes) + ":"
+                + twoDigits(seconds) + "." + threeDigits(millis);
+    }
+
+    private static String twoDigits(long value) {
+        return value < 10L ? "0" + value : String.valueOf(value);
+    }
+
+    private static String threeDigits(long value) {
+        if (value < 10L) return "00" + value;
+        if (value < 100L) return "0" + value;
+        return String.valueOf(value);
     }
 
     /** All diagnostic detail is recorded only while the user-started session is active. */
@@ -260,8 +287,24 @@ final class AppLog {
     }
 
     private static String formatEntry(String message) {
-        return SystemClock.elapsedRealtime() + "ms [" + Thread.currentThread().getName()
-                + "] " + message + "\n";
+        long wallClock = System.currentTimeMillis();
+        long elapsed = SystemClock.elapsedRealtime();
+        StringBuilder entry = new StringBuilder(96 + (message == null ? 4 : message.length()));
+        if (wallClock >= 1577836800000L) {
+            try {
+                entry.append(new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS Z", Locale.US)
+                        .format(new Date(wallClock)));
+            } catch (Throwable ignored) {
+                entry.append("CLOCK-UNAVAILABLE");
+            }
+        } else {
+            // Do not turn an unset A7 clock into a misleading 1970 date.
+            entry.append("CLOCK-UNSET");
+        }
+        entry.append(" [boot+").append(formatElapsedDuration(elapsed)).append("] [")
+                .append(Thread.currentThread().getName()).append("] ")
+                .append(message == null ? "null" : message).append("\n");
+        return entry.toString();
     }
 
     private static void ensureWriterLocked(Context context) {
@@ -513,7 +556,9 @@ final class AppLog {
         String boundedMessage = boundBatch(message);
         byte[] bytes;
         try {
-            bytes = (System.currentTimeMillis() + " " + boundedMessage + "\n").getBytes("UTF-8");
+            // The entries already contain their formatted wall-clock/boot timestamps.
+            // Do not prepend a raw epoch value here; it would duplicate and obscure them.
+            bytes = boundedMessage.getBytes("UTF-8");
         } catch (Exception error) {
             Log.e(TAG, "Cannot encode private diagnostic log batch", error);
             return;
