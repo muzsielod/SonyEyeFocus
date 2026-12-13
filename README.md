@@ -10,7 +10,7 @@ The target camera is the original ILCE-7 running firmware 3.20 in the Sony PlayM
 - **Target firmware:** 3.20
 - **Runtime:** Sony PlayMemories / Scalar Android environment
 - **Installation:** PMCA-RE
-- **Current app version:** 0.9.36 (version code 47)
+- **Current app version:** 0.9.40 (version code 51)
 
 Compatibility with other camera models or firmware versions is not guaranteed.
 
@@ -28,7 +28,6 @@ Compatibility with other camera models or firmware versions is not guaranteed.
 - Provides **LOW**, **MEDIUM**, and **HIGH** tracking-sensitivity settings. These adjust how quickly the magnifier follows eye-position changes.
 - Provides an optional **SUBJECT LOCK** setting. When enabled, the first selected FaceInfo subject is retained by its Sony face ID; EyeFocus will not jump to another detected person until the locked face returns or the configured eye-loss hold interval expires. It is OFF by default.
 - Provides an **eye-loss hold time** of 3, 4, or 5 seconds. **UNLIMITED (UNTIL SHUTTER)** keeps the last magnified position until the shutter is pressed.
-- The app currently uses Sony's human face-detection metadata only. Software pet-eye detection is not included.
 
 ### Native eye magnification
 
@@ -36,7 +35,7 @@ Compatibility with other camera models or firmware versions is not guaranteed.
 - If Sony's asynchronous magnification callback times out, the app retains an "may be active" state instead of assuming the camera rejected the request. Releasing S1 or losing the tracked eye still sends an explicit native magnification stop, so a missed callback cannot leave the preview stuck zoomed.
 - If a magnification request receives no callback within one second, EyeFocus makes at most one automatic reassertion while S1 is still held and a fresh eye or face-centre target is available; it does not depend solely on another eye-landmark callback to trigger that retry.
 - Eye markers clear after 600 ms without fresh eye coordinates, independently of the configurable 3–5 second magnification/subject hold. Missing eye points also reset the eye-position filters so a reacquired subject does not inherit stale coordinates.
-- When Sony supplies a face rectangle but temporarily omits both eye landmarks, native magnification can use the fresh face-rectangle centre as a temporary zoom target. This does not draw an eye marker; real eye coordinates take over as soon as they return. The fallback target expires 1.4 seconds after the last face detection.
+- When Sony supplies a face rectangle but temporarily omits both eye landmarks, native magnification can use the fresh face-rectangle centre as a temporary zoom target. This does not draw an eye marker; real eye coordinates take over as soon as they return.
 - Diagnostic log entries use local date/time with milliseconds and timezone when the A7 clock is set, followed by readable boot elapsed time (`HH:mm:ss.SSS`). If the camera clock is unset, entries are labelled `CLOCK-UNSET` and retain the readable boot elapsed time instead of showing an incorrect 1970 date. Private-storage fallback logs use the same format.
 - The temporary face-centre magnification target remains eligible for up to 2.2 seconds after the last face detection to bridge brief gaps in Sony eye metadata. S1 diagnostics report whether the request used an eye landmark, a face centre, or had no fresh target, including target age.
 - ScalarInput polling distinguishes an unavailable key status from a released key; an unavailable status is not interpreted as a release.
@@ -116,16 +115,15 @@ The compact three-line status HUD shows the current state message, left/right sh
 
 Pressing the camera's **MENU** key opens the camera menu. EyeFocus hides its overlay and status HUD while the native menu is open, then restores them when the menu is closed.
 
-### Automatic diagnostic logging
+### Opt-in diagnostic logging
 
-- A new diagnostic file is created automatically every time EyeFocus is launched from its main launcher screen. Filenames are strictly sequential: **`log001.txt`**, **`log002.txt`**, **`log003.txt`**, and so on. They contain only letters and digits plus the `.txt` extension; no underscores or hyphens are used.
-- The files are stored under **`/mnt/sdcard/SonyEye/`** when shared storage is writable. The app writes and syncs the session header immediately during startup, before returning to the main menu, so the file does not depend on a later confirmation or delayed log-queue flush.
-- Each launch gets its own file. The logger checks existing files, including its rotated segment and private-storage fallback, before selecting the next available number. Existing logs are never appended to or overwritten.
-- Automatic logging records application lifecycle, camera, face/eye tracking, preview, sharpness, magnification, exposure, shutter, performance, warnings, exceptions and crash diagnostics.
-- Hold **DELETE for about 850 ms** in the main menu or Live View to open the logging control. When logging is active, it asks **“Do you want to STOP logging?”**; after a manual stop, it offers **“Do you want to START logging?”**. **YES is focused by default** for the camera's directional controls.
-- Stopping writes a session-end marker, flushes pending entries and syncs the active file before disabling the writer and restoring the previous uncaught-exception handler. Confirmed application exit also requests a final flush and stop.
-- If shared storage cannot be written, the logger uses a per-launch private app-storage fallback. A startup message reports the actual log path; private fallback files are under the app's internal storage and are not directly visible over USB.
+- Diagnostic logging is **OFF by default**. Launching EyeFocus does not create a log file or start the diagnostic writer.
+- To collect diagnostics, hold **DELETE for about 850 ms** in the main menu or Live View and confirm **START logging**. Hold DELETE again and confirm **STOP logging** to flush and sync the file before the writer shuts down.
+- Log files use sequential names such as **`log001.txt`**, **`log002.txt`**, and are stored under **`/mnt/sdcard/SonyEye/`** when shared storage is writable. A file is created only after logging is explicitly started; existing logs are never overwritten.
+- While enabled, logging records application lifecycle, camera, face/eye tracking, preview, sharpness, magnification, exposure, shutter, performance, warnings, exceptions and crash diagnostics.
+- If shared storage cannot be written, the logger uses a private app-storage fallback. The dialog reports the actual log path; private fallback files are not directly visible over USB.
 - Files larger than about 1 MB rotate to a matching per-log `.previous.txt` segment, retaining the current file and one previous segment.
+
 ## Main-menu settings
 
 The menu provides:
@@ -171,7 +169,7 @@ See [BUILDING.md](BUILDING.md) for the developer build and installation workflow
 ## Limitations
 
 - EyeFocus is a **manual-focus assistance tool**. It does not drive lens autofocus, guarantee that the detected eye is the intended subject, or guarantee that the final photograph is in focus.
-- Detection depends on the camera's built-in human face/eye metadata. It is not a general-purpose animal-eye or pet-eye detector.
+- Face and eye tracking depend on the human face/eye metadata supplied by the camera; Sony may not report eye landmarks for every subject, pose, or lighting condition.
 - Sharpness feedback is calculated from preview frames and is an estimate, not a calibrated focus measurement.
 - Native magnification, face-detection metadata, and the minimum-shutter API are camera-specific. The project targets the original ILCE-7 with firmware 3.20; behaviour on other Sony bodies is unverified.
 - Experimental camera software may behave unexpectedly or affect normal camera operation. Back up important photographs and stop using the app if the camera behaves abnormally.
