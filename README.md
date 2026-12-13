@@ -33,6 +33,7 @@ Compatibility with other camera models or firmware versions is not guaranteed.
 ### Native eye magnification
 
 - When Android delivers the physical S1 half-press key events, those press/release events are authoritative. ScalarInput key-status polling is used only as a fallback when no Android S1 event stream is available, avoiding stale or temporarily invalid poll states overriding a real half-press.
+- If Sony's asynchronous magnification callback times out, the app retains an "may be active" state instead of assuming the camera rejected the request. Releasing S1 or losing the tracked eye still sends an explicit native magnification stop, so a missed callback cannot leave the preview stuck zoomed.
 - ScalarInput polling distinguishes an unavailable key status from a released key; an unavailable status is not interpreted as a release.
 - Native magnification levels and ratios are queried once per camera session and cached, keeping repeated face-tracking updates off the camera capability-query path.
 
