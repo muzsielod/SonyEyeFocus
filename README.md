@@ -83,6 +83,7 @@ This is **not** the newer ISO Auto Min. SS V12 API, which is not available in th
 - While S2 is held, EyeFocus pauses face/eye tracking and preview-analysis work without restarting the camera preview between individual exposures.
 - After S2 is released and the final shutter callback has settled, EyeFocus restarts face detection and resumes face/eye acquisition.
 - If native direct-shutter mode is unavailable, the app falls back to the EyeFocus-managed `CameraEx.burstableTakePicture()` capture loop.
+- Native magnification requests have a bounded callback watchdog. If Sony fails to deliver a state-change callback, EyeFocus clears the stale pending flag so later valid eye updates can retry rather than getting permanently blocked.
 - Records the requested and read-back minimum-shutter value, ISO, and shutter-speed information around capture for diagnostics.
 
 ### Latest-photo preview
