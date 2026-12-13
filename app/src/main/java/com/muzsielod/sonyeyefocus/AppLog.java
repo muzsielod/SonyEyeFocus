@@ -83,6 +83,7 @@ final class AppLog {
             loggingEnabled = true;
             ensureWriterLocked(app);
         }
+        PerformanceMonitor.reset();
         installCrashHandler(app);
         writeSessionHeader(app);
         writeEvent(app, "Logging session started by user; detailed diagnostics enabled");
