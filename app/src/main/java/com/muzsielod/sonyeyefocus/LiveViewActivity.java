@@ -788,7 +788,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         if (AppLog.isLoggingEnabled()) PerformanceMonitor.recordNativeDirectShutterStarted(SystemClock.uptimeMillis());
         handler.removeCallbacks(resumeNativeDirectShutterTracking);
         handler.removeCallbacks(captureKeyMonitor);
-        handler.postDelayed(captureKeyMonitor, 80L);
+        if (!androidFullShutterEventsSeen) handler.postDelayed(captureKeyMonitor, 80L);
 
         if (subjectLockEnabled && eyeLossHoldSeconds == 0) {
             if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this,
@@ -2608,10 +2608,10 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 && isKey(event, ScalarInput.ISV_KEY_S2, KeyEvent.KEYCODE_CAMERA)) {
             noteAndroidFullShutterEvent("Android key-down");
             if (nativeDirectShutterEnabled) {
-            // Record the press before forwarding it, then let Activity/firmware
-            // dispatch deliver the hardware S2 event to CameraEx DirectShutter.
-            if (event.getRepeatCount() == 0 && !shutterHeld) {
-                beginNativeDirectShutterSequence();
+                // Record the press before forwarding it, then let Activity/firmware
+                // dispatch deliver the hardware S2 event to CameraEx DirectShutter.
+                if (event.getRepeatCount() == 0 && !shutterHeld) {
+                    beginNativeDirectShutterSequence();
                 }
                 return super.dispatchKeyEvent(event);
             }
@@ -2703,7 +2703,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             if (event.getRepeatCount() == 0) {
                 shutterHeld = true;
                 handler.removeCallbacks(captureKeyMonitor);
-                handler.postDelayed(captureKeyMonitor, 80L);
+                if (!androidFullShutterEventsSeen) handler.postDelayed(captureKeyMonitor, 80L);
                 if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this, "Shutter pressed; entering EyeFocus-managed capture sequence");
                 requestShutterCapture();
             }
