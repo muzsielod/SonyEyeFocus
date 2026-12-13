@@ -8,8 +8,8 @@ android {
         applicationId "com.muzsielod.sonyeyefocus"
         minSdkVersion 10
         targetSdkVersion 10
-        versionCode 44
-        versionName "0.9.33-face-target-diagnostics"
+        versionCode 45
+        versionName "0.9.34-per-launch-logs"
     }
 
     compileOptions {
