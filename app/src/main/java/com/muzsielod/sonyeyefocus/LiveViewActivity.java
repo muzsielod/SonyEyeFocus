@@ -1351,6 +1351,16 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         if (cameraEx == null || normalCamera == null || capturing || !previewStarted) return;
         logExposureState("capture start");
         PerformanceMonitor.recordCaptureStarted(SystemClock.uptimeMillis());
+        if (subjectLockEnabled && eyeLossHoldSeconds == 0) {
+            AppLog.write(this, "Unlimited subject lock released by shutter; reacquiring subject after capture");
+            resetEyeTrackingFilters();
+            currentEye = null;
+            leftEyePoint = rightEyePoint = null;
+            leftEyeForSharpness = rightEyeForSharpness = null;
+            lastEyeSeenAt = 0L;
+            leftSharpness.reset();
+            rightSharpness.reset();
+        }
         capturing = true;
         final int captureId = ++captureRequestSequence;
         if (previewSequenceRestart != null) {
@@ -1852,9 +1862,6 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 : "HOLD:" + eyeLossHoldSeconds + "s";
         holdText += "  MIN SS:" + EyeFocusSettings.minAutoIsoShutterLabel(
                 minimumShutterSpeedDenominator);
-        holdText += subjectLockEnabled
-                ? (lockedSubjectFaceId >= 0 ? "  SUBJ:LOCKED" : "  SUBJ:ARMED")
-                : "  SUBJ:AUTO";
         String previewText = previewCallbackSeen ? "PV:ANDROID"
                 : (previewSequenceFrameSeen ? "PV:SONY"
                 : (previewSequenceFailed ? "PV:N/A" : "PV:WAIT"));
