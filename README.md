@@ -54,6 +54,7 @@ Magnification is performed by the camera's native preview-magnification API. The
 - Uses the Android camera preview callback when supported and a Sony `CameraSequence` JPEG-preview path as a fallback when the Android callback does not deliver frames.
 - The Sony preview worker reuses its compressed-frame buffer and a small eye-region pixel buffer to reduce per-frame allocation and JNI pixel-read overhead.
 - If Android recreates the preview surface while CameraEx remains open, EyeFocus restarts the preview after the previous asynchronous preview-reader shutdown completes.
+- The Sony sharpness-preview fallback is re-armed after each still-capture preview restart, so a body that omits Android preview callbacks can resume eye-sharpness feedback after a photograph.
 - Displays separate left- and right-eye sharpness scores in the Live View status area.
 - Colour-codes the eye markers: green indicates the current sharpness estimate has reached the app's threshold; amber indicates tracking / not currently classified as sharp; purple marks the secondary eye.
 
