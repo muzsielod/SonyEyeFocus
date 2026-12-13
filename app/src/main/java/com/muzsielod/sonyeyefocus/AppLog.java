@@ -32,7 +32,7 @@ import java.util.concurrent.TimeUnit;
 final class AppLog {
     private static final String TAG = "SonyEyeFocus";
     private static final String DIRECTORY = "SonyEye";
-    private static final String FILE_PREFIX = "log_";
+    private static final String FILE_PREFIX = "log-";
     private static final String FILE_SUFFIX = ".txt";
     // One stable filename is reserved per launcher entry. The file itself is not
     // created until the user explicitly starts a diagnostic session.
@@ -202,14 +202,14 @@ final class AppLog {
         long wallClock = System.currentTimeMillis();
         String stamp;
         if (wallClock >= 1577836800000L) {
-            stamp = new SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US)
+            stamp = new SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US)
                     .format(new Date(wallClock));
         } else {
             stamp = "boot" + formatElapsedDuration(SystemClock.elapsedRealtime())
                     .replace(":", "").replace(".", "");
         }
-        return FILE_PREFIX + stamp + "_p" + Process.myPid()
-                + "_e" + SystemClock.elapsedRealtime() + FILE_SUFFIX;
+        return FILE_PREFIX + stamp + "-p" + Process.myPid()
+                + "-e" + SystemClock.elapsedRealtime() + FILE_SUFFIX;
     }
 
     /** Resolve collisions once per process, without replacing an earlier run's log. */
