@@ -373,6 +373,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private int petStatsFrames;
     private int petStatsFaces;
     private int petStatsPairs;
+    private long petStatsScanMs;
+    private long petStatsMaxScanMs;
     private static final int PET_INITIAL_CONFIRM_FRAMES = 4;
     private static final int PET_SWITCH_CONFIRM_FRAMES = 6;
     private static final int PET_FACE_INITIAL_CONFIRM_FRAMES = 3;
@@ -1489,6 +1491,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         long now = SystemClock.uptimeMillis();
         if (AppLog.isLoggingEnabled()) PerformanceMonitor.recordSonyPreviewFrame(now);
         if (detectionMode == EyeFocusSettings.DETECT_PET) {
+            long petScanStartedAt = SystemClock.uptimeMillis();
             DogFaceDetector.FaceRegion detectedFace = null;
             try {
                 if (dogFaceDetector != null) detectedFace = dogFaceDetector.findFace(bitmap);
@@ -1502,7 +1505,10 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             final PetEyeDetector.EyePair pair = face == null
                     ? null : petEyeDetector.findEyePair(bitmap, face);
             final long detectedAt = now;
+            long scanMs = Math.max(0L, SystemClock.uptimeMillis() - petScanStartedAt);
             petStatsFrames++;
+            petStatsScanMs += scanMs;
+            petStatsMaxScanMs = Math.max(petStatsMaxScanMs, scanMs);
             if (face != null) petStatsFaces++;
             if (pair != null) petStatsPairs++;
             if (petStatsWindowStartedAt == 0L) petStatsWindowStartedAt = detectedAt;
@@ -1510,16 +1516,22 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 final int frames = petStatsFrames;
                 final int faces = petStatsFaces;
                 final int pairs = petStatsPairs;
+                final long scanTotalMs = petStatsScanMs;
+                final long scanMaxMs = petStatsMaxScanMs;
                 petStatsFrames = 0;
                 petStatsFaces = 0;
                 petStatsPairs = 0;
+                petStatsScanMs = 0L;
+                petStatsMaxScanMs = 0L;
                 petStatsWindowStartedAt = detectedAt;
                 if (AppLog.isLoggingEnabled()) {
                     int facePercent = frames > 0 ? (faces * 100) / frames : 0;
                     int pairPercent = frames > 0 ? (pairs * 100) / frames : 0;
                     AppLog.writeEvent(this, "PET detector statistics: previewFrames=" + frames
                             + " dogFaceFrames=" + faces + " faceRate=" + facePercent + "%"
-                            + " eyePairsInsideFace=" + pairs + " eyePairRate=" + pairPercent + "%");
+                            + " eyePairsInsideFace=" + pairs + " eyePairRate=" + pairPercent + "%"
+                            + " avgAnalysisMs=" + (frames > 0 ? scanTotalMs / frames : 0)
+                            + " maxAnalysisMs=" + scanMaxMs);
                 }
             }
             handler.post(new Runnable() {
