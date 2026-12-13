@@ -32,7 +32,12 @@ import java.util.concurrent.TimeUnit;
 final class AppLog {
     private static final String TAG = "SonyEyeFocus";
     private static final String DIRECTORY = "SonyEye";
-    private static final String FILE_NAME = "log.txt";
+    private static final String FILE_PREFIX = "log_";
+    private static final String FILE_SUFFIX = ".txt";
+    // One stable filename is reserved per application process launch. The file itself
+    // is not created until the user explicitly starts a diagnostic session.
+    private static volatile String activeFileName;
+    private static boolean activeFileNameResolved;
     private static final int MAX_PENDING_ENTRIES = 128;
     private static final long MAX_LOG_FILE_BYTES = 1024L * 1024L;
     private static final int MAX_LOG_READ_BYTES = 256 * 1024;
@@ -65,12 +70,18 @@ final class AppLog {
         synchronized (QUEUE_LOCK) {
             appContext = app;
         }
+        if (app != null) {
+            synchronized (FILE_LOCK) {
+                if (activeFileName == null) activeFileName = createRunFileName();
+            }
+        }
     }
 
-    /** Starts a fresh, user-requested logging session. Previous session files are preserved. */
+    /** Starts logging into this application launch's own file; earlier launches are preserved. */
     static boolean startSession(Context context) {
         final Context app = applicationContext(context);
         if (app == null) return false;
+        ensureUniqueRunFileName(app);
         synchronized (QUEUE_LOCK) {
             if (loggingEnabled) return false;
             appContext = app;
@@ -167,6 +178,78 @@ final class AppLog {
         loggingCrashHandler = null;
         previousCrashHandler = null;
         crashHandlerInstalled = false;
+    }
+
+    /**
+     * Use a readable wall-clock stamp when available; on an unset camera clock use
+     * boot elapsed time. PID and elapsed milliseconds further distinguish launches.
+     */
+    private static String createRunFileName() {
+        long wallClock = System.currentTimeMillis();
+        String stamp;
+        if (wallClock >= 1577836800000L) {
+            stamp = new SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US)
+                    .format(new Date(wallClock));
+        } else {
+            stamp = "boot" + formatElapsedDuration(SystemClock.elapsedRealtime())
+                    .replace(":", "").replace(".", "");
+        }
+        return FILE_PREFIX + stamp + "_p" + Process.myPid()
+                + "_e" + SystemClock.elapsedRealtime() + FILE_SUFFIX;
+    }
+
+    /** Resolve collisions once per process, without replacing an earlier run's log. */
+    private static void ensureUniqueRunFileName(Context context) {
+        synchronized (FILE_LOCK) {
+            if (activeFileName == null) activeFileName = createRunFileName();
+            if (activeFileNameResolved) return;
+            String base = activeFileName;
+            int suffix = 2;
+            while (runFileExists(context, activeFileName)) {
+                activeFileName = withNumericSuffix(base, suffix++);
+            }
+            activeFileNameResolved = true;
+        }
+    }
+
+    private static boolean runFileExists(Context context, String fileName) {
+        try {
+            File root = Environment.getExternalStorageDirectory();
+            if (root != null
+                    && new File(new File(root, DIRECTORY), fileName).exists()) return true;
+        } catch (Throwable ignored) {}
+        try {
+            File directory = context == null ? null : context.getFilesDir();
+            return directory != null
+                    && new File(directory, "diagnostics-" + fileName).exists();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static String withNumericSuffix(String fileName, int suffix) {
+        int extension = fileName.lastIndexOf('.');
+        if (extension <= 0) return fileName + "_" + suffix;
+        return fileName.substring(0, extension) + "_" + suffix
+                + fileName.substring(extension);
+    }
+
+    private static String currentFileName() {
+        String name = activeFileName;
+        if (name != null) return name;
+        synchronized (FILE_LOCK) {
+            if (activeFileName == null) activeFileName = createRunFileName();
+            return activeFileName;
+        }
+    }
+
+    private static File previousSegmentFile(File activeFile) {
+        String name = activeFile.getName();
+        int extension = name.lastIndexOf('.');
+        String previousName = extension <= 0
+                ? name + ".previous"
+                : name.substring(0, extension) + ".previous" + name.substring(extension);
+        return new File(activeFile.getParentFile(), previousName);
     }
 
     private static void writeSessionHeader(Context context) {
@@ -538,7 +621,7 @@ final class AppLog {
     private static void rotateIfNeeded(File file, int incomingBytes) {
         if (file == null || !file.exists()
                 || file.length() + (long) incomingBytes <= MAX_LOG_FILE_BYTES) return;
-        File previous = new File(file.getParentFile(), "log.previous.txt");
+        File previous = previousSegmentFile(file);
         if (previous.exists() && !previous.delete()) {
             Log.e(TAG, "Could not delete previous diagnostic log " + previous.getAbsolutePath());
             return;
@@ -585,7 +668,7 @@ final class AppLog {
             if (file == null || !file.exists()) return "No diagnostic log has been created yet.";
 
             StringBuilder text = new StringBuilder();
-            File previous = new File(file.getParentFile(), "log.previous.txt");
+            File previous = previousSegmentFile(file);
             if (previous.exists()) {
                 text.append("===== PREVIOUS LOG (recent portion) =====\n");
                 text.append(readFileTail(previous, MAX_LOG_READ_BYTES)).append('\n');
@@ -707,7 +790,7 @@ final class AppLog {
         try {
             File root = Environment.getExternalStorageDirectory();
             return root == null ? "external storage root unavailable"
-                    : new File(new File(root, DIRECTORY), FILE_NAME).getAbsolutePath();
+                    : new File(new File(root, DIRECTORY), currentFileName()).getAbsolutePath();
         } catch (Throwable error) {
             return "external log path unavailable: " + error;
         }
@@ -725,7 +808,7 @@ final class AppLog {
                         + "; rootWritable=" + root.canWrite()
                         + "; storageState=" + Environment.getExternalStorageState());
             }
-            return new File(directory, FILE_NAME);
+            return new File(directory, currentFileName());
         } catch (Throwable error) {
             Log.e(TAG, "Cannot prepare shared diagnostic log", error);
             return null;
@@ -738,7 +821,7 @@ final class AppLog {
             File directory = context.getFilesDir();
             if (directory == null) return null;
             if (!directory.exists() && !directory.mkdirs() && !directory.exists()) return null;
-            return new File(directory, "diagnostics-private-fallback.txt");
+            return new File(directory, "diagnostics-" + currentFileName());
         } catch (Throwable ignored) {
             return null;
         }
