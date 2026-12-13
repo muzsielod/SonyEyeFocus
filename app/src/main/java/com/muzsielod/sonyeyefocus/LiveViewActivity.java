@@ -843,6 +843,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     /** Discover native preview magnification levels for automatic or half-press-only tracking. */
     private void setupMagnifier() {
+        magnificationNativeLevels = new int[0];
+        magnificationRatios = new int[0];
         try {
             Camera.Parameters parameters = normalCamera.getParameters();
             CameraEx.ParametersModifier modifier = cameraEx.createParametersModifier(parameters);
