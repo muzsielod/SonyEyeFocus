@@ -733,7 +733,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         } catch (Throwable error) {
             nativeDirectShutterEnabled = false;
             try { cameraEx.setShutterListener(null); } catch (Throwable ignored) {}
-            AppLog.writeEvent(this,
+            AppLog.writeWarning(this,
                     "CameraEx native direct-shutter mode unavailable; using EyeFocus managed capture loop: "
                     + error);
         }
@@ -1012,7 +1012,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 normalCamera.setPreviewCallback(previewLumaSupported ? sharpnessPreviewCallback : null);
             } catch (Throwable callbackError) {
                 previewLumaSupported = false;
-                AppLog.writeEvent(this, "Preview sharpness callback unavailable: " + callbackError);
+                AppLog.writeWarning(this, "Preview sharpness callback unavailable: " + callbackError);
             }
             normalCamera.startPreview();
             previewStarted = true;
@@ -1082,7 +1082,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         try {
             cameraEx.setShutterListener(null);
         } catch (Throwable error) {
-            AppLog.writeEvent(this, "Shutter listener cleanup failed: " + error);
+            AppLog.writeWarning(this, "Shutter listener cleanup failed: " + error);
         }
     }
 
@@ -1496,7 +1496,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             updateStatus("Face found, but eye coordinates are unavailable");
             if (now - lastEyeLogAt > 2000L) {
                 lastEyeLogAt = now;
-                AppLog.writeEvent(this, "Face has no usable eye points. id=" + best.id
+                AppLog.write(this, "Face has no usable eye points. id=" + best.id
                         + " score=" + best.score + " rect=" + best.rect
                         + " leftEye=" + best.leftEye + " rightEye=" + best.rightEye);
             }
@@ -1662,14 +1662,14 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         final Runnable captureTimeout = new Runnable() {
             public void run() {
                 if (captureId != captureRequestSequence || !capturing || restartStarted[0]) return;
-                AppLog.writeEvent(LiveViewActivity.this,
+                AppLog.writeWarning(LiveViewActivity.this,
                         "CameraEx shutter callback timeout after 8000ms; stopping shutter sequence and attempting preview recovery");
                 shutterHeld = false;
                 shutterSequenceActive = false;
                 queuedShutterPresses = 0;
                 try {
                     cameraEx.cancelTakePicture();
-                    AppLog.writeEvent(LiveViewActivity.this,
+                    AppLog.writeWarning(LiveViewActivity.this,
                             "CameraEx capture request canceled after shutter callback timeout");
                 } catch (Throwable error) {
                     AppLog.writeException(LiveViewActivity.this,
@@ -1781,7 +1781,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 magnificationStopTimeout = null;
                 pendingCaptureAfterMagnificationStop = null;
                 clearMagnificationState();
-                AppLog.writeEvent(this, "Native magnification stop failed; continuing capture: " + error);
+                AppLog.writeWarning(this, "Native magnification stop failed: continuing capture: " + error);
                 handler.postDelayed(takePictureRequest, 150L);
             }
         } else {
@@ -1913,13 +1913,13 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     try {
                         autoPictureReviewControl.setPictureReviewTime(cameraPictureReviewTime);
                     } catch (Throwable error) {
-                        AppLog.writeEvent(this, "Could not restore native picture review time: " + error);
+                        AppLog.writeWarning(this, "Could not restore native picture review time: " + error);
                     }
                 }
                 try {
                     cameraEx.setAutoPictureReviewControl(null);
                 } catch (Throwable error) {
-                    AppLog.writeEvent(this, "Could not release native picture review control: " + error);
+                    AppLog.writeWarning(this, "Could not release native picture review control: " + error);
                 }
             }
             try { cameraEx.stopFaceDetection(); } catch (Throwable ignored) {}
@@ -1933,7 +1933,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         }
         if (cameraEx != null) {
             try { cameraEx.release(); } catch (Throwable error) {
-                AppLog.writeEvent(this, "Camera release error: " + error);
+                AppLog.writeWarning(this, "Camera release error: " + error);
             }
         }
         cameraEx = null;
@@ -2282,7 +2282,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 magnificationEye = null;
                 lastMagnifierUpdateAt = 0L;
                 smoothedMagnificationEye = null;
-                AppLog.writeEvent(LiveViewActivity.this,
+                AppLog.writeWarning(LiveViewActivity.this,
                         "Native magnification callback timed out after "
                         + MAGNIFICATION_CALLBACK_TIMEOUT_MS
                         + "ms; pending state cleared so eye tracking can retry");
