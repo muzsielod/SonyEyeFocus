@@ -360,6 +360,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private int petFaceCandidateFrames;
     private long lastPetFaceCandidateAt;
     private Rect petLockedFaceRect;
+    private int petFaceImageWidth;
+    private int petFaceImageHeight;
     private long lastPetFaceAt;
     private long lastPetEyePairAt;
     private long lastPetFaceLogAt;
@@ -1590,6 +1592,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private void updatePetFaceLock(DogFaceDetector.FaceRegion face, long detectedAt) {
+        petFaceImageWidth = face.imageWidth;
+        petFaceImageHeight = face.imageHeight;
         Rect next = face.bounds;
         if (petLockedFaceRect != null && lastPetFaceAt > 0L
                 && detectedAt - lastPetFaceAt <= FACE_CENTER_TARGET_MAX_AGE_MS
@@ -2548,6 +2552,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         petLockedLeft = null;
         petLockedRight = null;
         petLockedFaceRect = null;
+        petFaceImageWidth = 0;
+        petFaceImageHeight = 0;
         lastPetFaceAt = 0L;
         lastPetEyePairAt = 0L;
         petFaceFallbackActive = false;
