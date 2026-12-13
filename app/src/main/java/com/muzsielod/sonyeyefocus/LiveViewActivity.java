@@ -599,7 +599,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         subjectLockEnabled = EyeFocusSettings.subjectLock(this);
         lockedSubjectFaceId = -1;
         lockedSubjectLastSeenAt = 0L;
-        if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this, "Detection backend: Sony CameraEx human face detection only; software pet detection removed");
+        if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this, "Detection backend: Sony CameraEx human face detection only");
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
