@@ -13,7 +13,6 @@ final class EyeFocusSettings {
     static final String EYE_LOSS_HOLD = "eye_loss_hold_seconds";
     static final String MIN_AUTO_ISO_SHUTTER = "min_auto_iso_shutter_denominator";
     static final String SUBJECT_LOCK = "subject_lock";
-    static final String VERBOSE_LOGGING = "verbose_logging";
 
     static final int EYE_AUTO = 0;
     static final int EYE_LEFT = 1;
@@ -39,14 +38,6 @@ final class EyeFocusSettings {
 
     static boolean subjectLock(Context context) {
         return prefs(context).getBoolean(SUBJECT_LOCK, false);
-    }
-
-    static boolean verboseLogging(Context context) {
-        return prefs(context).getBoolean(VERBOSE_LOGGING, false);
-    }
-
-    static void setVerboseLogging(Context context, boolean value) {
-        prefs(context).edit().putBoolean(VERBOSE_LOGGING, value).commit();
     }
 
     static void setSubjectLock(Context context, boolean value) {
