@@ -260,13 +260,19 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private boolean exitConfirmed;
     private boolean deletePressed;
     private boolean deleteLongPressed;
+    private boolean loggingConfirmationShowing;
 
     private final Runnable deleteLongPress = new Runnable() {
         public void run() {
             if (!deletePressed || isFinishing() || cameraMenuOpen) return;
             deleteLongPressed = true;
             AppExit.resetDeleteSequence();
-            LoggingSessionDialog.show(LiveViewActivity.this);
+            loggingConfirmationShowing = true;
+            LoggingSessionDialog.show(LiveViewActivity.this, new Runnable() {
+                public void run() {
+                    loggingConfirmationShowing = false;
+                }
+            });
         }
     };
     private boolean photoViewerOpening;
@@ -656,7 +662,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     @Override
     public void onWindowFocusChanged(boolean hasWindowFocus) {
         super.onWindowFocusChanged(hasWindowFocus);
-        if (!resumed || cameraMenuOpen || exitConfirmationShowing || exitConfirmed) return;
+        if (!resumed || cameraMenuOpen || exitConfirmationShowing
+                || loggingConfirmationShowing || exitConfirmed) return;
         if (!hasWindowFocus) {
             if (cameraEx != null) {
                 AppLog.writeEvent(this, "Live View lost window focus; releasing CameraEx before photo viewing");
