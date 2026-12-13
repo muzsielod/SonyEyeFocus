@@ -39,13 +39,12 @@ The GitHub Actions workflow uses a dedicated clean SDK directory containing only
 
 ### Main menu
 
-- Detection mode: HUMAN (Sony landmarks), PET (experimental local paired-eye heuristic), AUTO (human first, pet fallback)
 - Shutter button from the menu: launch Live View immediately; START LIVE VIEW remains available through ENTER
 - UP / DOWN: select menu row (the highlighted row scrolls into view without taking focus away from the activity)
 - LEFT / RIGHT: change the selected setting
 - ENTER: open Live View / activate selected item
 - Select EXIT APP and confirm to exit; alternatively, press DELETE twice within one second
-- **Long-press DELETE: open the built-in diagnostic screen**
+- **Long-press DELETE for about 850 ms: start or stop opt-in diagnostic logging**
 - VIEW LAST PHOTO: open the camera-generated preview; return to Live View
 - Magnification options: 2.0x, 4.0x, 5.9x and MAX (highest ratio reported by the camera)
 - Eye-loss hold: 4 seconds (default), 3 seconds, 5 seconds, or Unlimited (keep the last magnified position until shutter)
@@ -60,13 +59,18 @@ The GitHub Actions workflow uses a dedicated clean SDK directory containing only
 - Full shutter: return to the full frame and request a normal camera capture
 - DELETE: return to the menu; a second DELETE within one second opens the exit confirmation
 
-Pet-eye mode uses a conservative local paired-dark-pupil / brighter-surround heuristic on the Sony JPEG preview stream. It is experimental and may miss animals, poses or difficult lighting; it is not a trained animal detector. HUMAN uses Sony FaceInfo landmarks; AUTO prefers human landmarks and falls back to the pet heuristic after human tracking is absent. The overlay uses equally sized compact markers for both eyes and is hidden completely while magnification is active. The numeric sharpness scores and eye labels are not displayed; marker colour alone indicates the local sharpness estimate (green = near the best recent score, amber = detected/tracking, purple = secondary eye, cyan = manual selection). This is not Sony AF-lock confirmation. The app explicitly opens CameraEx with preview enabled and the camera's current settings inherited. The physical MENU key is passed through to the camera firmware; while the native menu is open, EyeFocus temporarily passes directional/navigation keys through as well. The configurable eye-loss hold now defaults to 4 seconds; 3 seconds, 5 seconds, and Unlimited remain available.
+EyeFocus uses only Sony CameraEx `FaceInfo` human face/eye landmarks. No software animal detector is included. Eye markers are hidden completely while magnification is active. The numeric sharpness scores and eye labels are not displayed; marker colour alone indicates the local sharpness estimate (green = near the best recent score, amber = detected/tracking, purple = secondary eye, cyan = manual selection). This is not Sony AF-lock confirmation. The app explicitly opens CameraEx with preview enabled and inherits the camera's current settings. The physical MENU key is passed through to the camera firmware; while the native menu is open, EyeFocus temporarily passes directional/navigation keys through as well. The configurable eye-loss hold defaults to 4 seconds; 3 seconds, 5 seconds, and Unlimited remain available.
 
 VIEW LAST PHOTO, delivered PLAY, and long-press ENTER open EyeFocus's playback screen for the newest image. PLAY, ENTER, full shutter, DELETE, or BACK returns to Live View. The physical PLAY key may be firmware-owned; use the menu or long-press ENTER if it is not delivered to EyeFocus.
 
 Playback uses the public OpenMemories `MediaManager` / `ImageInfo` API to load the camera's screen-nail preview. Some Scalar firmware/image states can return a null screen-nail; the framework currently wraps that null and throws internally, so EyeFocus catches the failure and falls back to a sampled full JPEG stream (JPEG captures) or the camera thumbnail (when available for RAW captures). The full JPEG is sampled to screen dimensions and decoded as RGB_565 to avoid a full-resolution 24 MP Bitmap allocation. The Live View Activity remains beneath the playback Activity, releases CameraEx when paused, and reacquires it on resume. This is app-owned playback UI, not Sony's native playback screen; no private Sony playback classes or state constants are used.
 
-The diagnostic screen opens the native camera preview, reports supported face-detection modes and native magnification levels, logs face/eye coordinates, and lets ENTER test the camera's native magnifier. Logs are written to `/SonyEyeFocus/diagnostics.txt` on the memory card when external storage is available.
+
+## Diagnostic logging
+
+Diagnostic logging is OFF by default. Starting EyeFocus from the launcher does not create a log file or start the diagnostic writer. Hold DELETE for about 850 ms in the main menu or Live View, then confirm START logging. Use the same control and confirm STOP logging to flush and sync the current file.
+
+Logs use sequential names (`log001.txt`, `log002.txt`, and so on) under `/mnt/sdcard/SonyEye/` when shared storage is writable. If shared storage is unavailable, the logger uses a private app-storage fallback.
 
 ## Important prototype status
 
@@ -78,7 +82,6 @@ The Sony APIs are present in OpenMemories Framework stubs, but their behavior mu
 - Whether preview magnification and face detection can run together without affecting shutter operation.
 - Whether the local preview sharpness score correlates well with manual eye focus under different lighting and eye detail.
 
-The diagnostic screen is part of the application. No separate diagnostic APK is required.
 
 
 ## Photo viewing and return to EyeFocus
