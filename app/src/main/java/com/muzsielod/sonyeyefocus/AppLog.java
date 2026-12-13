@@ -17,6 +17,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.text.SimpleDateFormat;
+import java.util.Date;
 
 /** Non-blocking normal logging with durable synchronous writes for exceptions. */
 final class AppLog {
@@ -24,6 +26,9 @@ final class AppLog {
     private static final String DIRECTORY = "LOG";
     private static final String FILE_NAME = "log.txt";
     private static final int MAX_PENDING_ENTRIES = 512;
+    private static final long MAX_LOG_FILE_BYTES = 1024L * 1024L;
+    private static final int MAX_LOG_READ_BYTES = 256 * 1024;
+    private static final int MAX_BATCH_CHARS = 300 * 1024;
 
     private static final Object QUEUE_LOCK = new Object();
     private static final Object FILE_LOCK = new Object();
@@ -174,35 +179,79 @@ final class AppLog {
 
     private static void appendBatch(Context context, String contents, boolean sync) {
         if (contents == null || contents.length() == 0) return;
+        String boundedContents = boundBatch(contents);
+        byte[] bytes;
+        try {
+            bytes = boundedContents.getBytes("UTF-8");
+        } catch (Exception error) {
+            Log.e(TAG, "Cannot encode diagnostic log batch", error);
+            return;
+        }
         synchronized (FILE_LOCK) {
             File file = getFile();
             if (file == null) {
-                writePrivateFallback(context, "SHARED LOG DIRECTORY UNAVAILABLE:\n" + contents, sync);
+                writePrivateFallback(context, "SHARED LOG DIRECTORY UNAVAILABLE:\n"
+                        + boundedContents, sync);
                 return;
             }
+            rotateIfNeeded(file, bytes.length);
             FileOutputStream output = null;
             try {
                 output = new FileOutputStream(file, true);
-                output.write(contents.getBytes("UTF-8"));
+                output.write(bytes);
                 output.flush();
                 if (sync) output.getFD().sync();
             } catch (Exception error) {
                 Log.e(TAG, "Cannot append diagnostic log at " + file.getAbsolutePath(), error);
                 writePrivateFallback(context, "EXTERNAL LOG WRITE FAILED: " + error
-                        + "\nOriginal entries:\n" + contents, sync);
+                        + "\nOriginal entries:\n" + boundedContents, sync);
             } finally {
                 if (output != null) try { output.close(); } catch (Exception ignored) {}
             }
         }
     }
 
+    private static String boundBatch(String contents) {
+        if (contents.length() <= MAX_BATCH_CHARS) return contents;
+        int start = contents.length() - MAX_BATCH_CHARS;
+        int newline = contents.indexOf('\n', start);
+        if (newline >= 0 && newline + 1 < contents.length()) start = newline + 1;
+        return "[Older log content omitted to keep the log bounded.]\n"
+                + contents.substring(start);
+    }
+
+    /** Keeps one previous file plus one active file; total shared log storage stays bounded. */
+    private static void rotateIfNeeded(File file, int incomingBytes) {
+        if (file == null || !file.exists()
+                || file.length() + (long) incomingBytes <= MAX_LOG_FILE_BYTES) return;
+        File previous = new File(file.getParentFile(), "log.previous.txt");
+        if (previous.exists() && !previous.delete()) {
+            Log.e(TAG, "Could not delete previous diagnostic log " + previous.getAbsolutePath());
+            return;
+        }
+        if (!file.renameTo(previous)) {
+            Log.e(TAG, "Could not rotate diagnostic log " + file.getAbsolutePath());
+        } else {
+            Log.i(TAG, "Rotated diagnostic log; previous file=" + previous.getAbsolutePath());
+        }
+    }
+
     private static void writePrivateFallback(Context context, String message, boolean sync) {
         File file = getPrivateFile(context);
         if (file == null) return;
+        String boundedMessage = boundBatch(message);
+        byte[] bytes;
+        try {
+            bytes = (System.currentTimeMillis() + " " + boundedMessage + "\n").getBytes("UTF-8");
+        } catch (Exception error) {
+            Log.e(TAG, "Cannot encode private diagnostic log batch", error);
+            return;
+        }
+        rotateIfNeeded(file, bytes.length);
         FileOutputStream output = null;
         try {
             output = new FileOutputStream(file, true);
-            output.write((System.currentTimeMillis() + " " + message + "\n").getBytes("UTF-8"));
+            output.write(bytes);
             output.flush();
             if (sync) output.getFD().sync();
         } catch (Exception error) {
@@ -217,22 +266,86 @@ final class AppLog {
         File file = getFile();
         if (file == null || !file.exists()) file = getPrivateFile(context);
         if (file == null || !file.exists()) return "No diagnostic log has been created yet.";
+
         StringBuilder text = new StringBuilder();
-        BufferedReader reader = null;
-        try {
-            reader = new BufferedReader(new InputStreamReader(new FileInputStream(file), "UTF-8"));
-            String line;
-            while ((line = reader.readLine()) != null) text.append(line).append('\n');
-            if (droppedEntries > 0L) {
-                text.append("NOTE: ").append(droppedEntries)
-                        .append(" low-priority log entries were dropped because the queue was full.\n");
-            }
-        } catch (Exception error) {
-            text.append("Unable to read log: ").append(error.toString());
-        } finally {
-            if (reader != null) try { reader.close(); } catch (Exception ignored) {}
+        File previous = new File(file.getParentFile(), "log.previous.txt");
+        if (previous.exists()) {
+            text.append("===== PREVIOUS LOG (recent portion) =====\n");
+            text.append(readFileTail(previous, MAX_LOG_READ_BYTES)).append('\n');
+        }
+        text.append("===== CURRENT LOG (recent portion) =====\n");
+        text.append(readFileTail(file, MAX_LOG_READ_BYTES));
+        if (droppedEntries > 0L) {
+            text.append("\nNOTE: ").append(droppedEntries)
+                    .append(" low-priority log entries were dropped because the queue was full.\n");
         }
         return text.toString();
+    }
+
+    private static String readFileTail(File file, int maxBytes) {
+        FileInputStream input = null;
+        BufferedReader reader = null;
+        try {
+            long length = file.length();
+            long remaining = Math.max(0L, length - maxBytes);
+            input = new FileInputStream(file);
+            while (remaining > 0L) {
+                long skipped = input.skip(remaining);
+                if (skipped <= 0L) {
+                    if (input.read() < 0) break;
+                    skipped = 1L;
+                }
+                remaining -= skipped;
+            }
+            reader = new BufferedReader(new InputStreamReader(input, "UTF-8"));
+            input = null;
+            if (length > maxBytes) reader.readLine(); // Discard a possibly partial first line.
+            StringBuilder tail = new StringBuilder();
+            String line;
+            while ((line = reader.readLine()) != null) tail.append(line).append('\n');
+            return tail.toString();
+        } catch (Exception error) {
+            return "Unable to read " + file.getName() + ": " + error;
+        } finally {
+            if (reader != null) try { reader.close(); } catch (Exception ignored) {}
+            if (input != null) try { input.close(); } catch (Exception ignored) {}
+        }
+    }
+
+    static String readRecent(Context context, int maxChars) {
+        String text = readAll(context);
+        if (maxChars <= 0 || text.length() <= maxChars) return text;
+        int start = text.length() - maxChars;
+        int newline = text.indexOf('\n', start);
+        if (newline >= 0 && newline + 1 < text.length()) start = newline + 1;
+        return "[Earlier diagnostic text hidden in this view.]\n" + text.substring(start);
+    }
+
+    /** Exports the bounded current+previous log to a user-accessible SD-card folder. */
+    static String exportLog(Context context) {
+        String snapshot = readAll(context);
+        File base = getFile();
+        if (base == null) base = getPrivateFile(context);
+        if (base == null) return "EXPORT FAILED: no writable log directory";
+        File directory = new File(base.getParentFile(), "exports");
+        if (!directory.isDirectory() && !directory.mkdirs() && !directory.isDirectory()) {
+            return "EXPORT FAILED: cannot create " + directory.getAbsolutePath();
+        }
+        String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US)
+                .format(new Date());
+        File outputFile = new File(directory, "SonyEyeFocus-log-" + stamp + ".txt");
+        FileOutputStream output = null;
+        try {
+            output = new FileOutputStream(outputFile, false);
+            output.write(snapshot.getBytes("UTF-8"));
+            output.flush();
+            output.getFD().sync();
+            return outputFile.getAbsolutePath();
+        } catch (Exception error) {
+            return "EXPORT FAILED: " + error;
+        } finally {
+            if (output != null) try { output.close(); } catch (Exception ignored) {}
+        }
     }
 
     static String filePath(Context context) {
