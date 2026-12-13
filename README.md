@@ -10,7 +10,7 @@ The target camera is the original ILCE-7 running firmware 3.20 in the Sony PlayM
 - **Target firmware:** 3.20
 - **Runtime:** Sony PlayMemories / Scalar Android environment
 - **Installation:** PMCA-RE
-- **Current app version:** 0.9.26 (version code 37)
+- **Current app version:** 0.9.27 (version code 38)
 
 Compatibility with other camera models or firmware versions is not guaranteed.
 
