@@ -10,7 +10,7 @@ The target camera is the original ILCE-7 running firmware 3.20 in the Sony PlayM
 - **Target firmware:** 3.20
 - **Runtime:** Sony PlayMemories / Scalar Android environment
 - **Installation:** PMCA-RE
-- **Current app version:** 0.9.33 (version code 44)
+- **Current app version:** 0.9.34 (version code 45)
 
 Compatibility with other camera models or firmware versions is not guaranteed.
 
@@ -122,8 +122,8 @@ Pressing the camera's **MENU** key opens the camera menu. EyeFocus hides its ove
 - Hold **DELETE for about 850 ms** in either the main menu or Live View to open a confirmation prompt. When logging is OFF, it asks **“Do you want to START logging?”**; when logging is ON, it asks **“Do you want to STOP logging?”**.
 - **YES is focused by default** for the camera's directional controls. Select **NO** or dismiss the dialog to leave the current logging state unchanged.
 - Starting a session enables detailed application, camera, face/eye tracking, preview, sharpness, magnification, exposure, shutter, performance, warning, and exception diagnostics. It creates the background writer and crash handler only after the user confirms YES.
-- The live log is written to **`/mnt/sdcard/SonyEye/log.txt`**. Each session begins with a header containing the app version, Android release/SDK, device manufacturer/model/product, process ID, storage state and project camera target. Entries include elapsed time since boot and the originating thread.
-- New sessions append to the existing log rather than erasing it. The bounded log rotates at about 1 MB, retaining the current file and one previous file.
+- A unique file is reserved for each application process launch under **`/mnt/sdcard/SonyEye/`**, using a name such as **`log_20261213_193000_123_p3446_e123456.txt`**. When the camera clock is unset, the filename uses boot elapsed time instead of a misleading 1970 date. The app creates/writes the file only after the user confirms **YES** to START logging; logging remains OFF by default.
+- Logs from earlier app launches are never appended to or overwritten. Stopping and restarting diagnostic logging during the same app launch reuses that launch's file. Each run-specific file rotates at about 1 MB and retains its own previous segment.
 - If shared storage cannot be written, the logger uses its private app-storage fallback. The selected path is shown in the start/stop confirmation result.
 - Stopping writes a session-end marker, flushes pending entries, and syncs the log before shutting down the writer thread and restoring the previous uncaught-exception handler. If the flush cannot be confirmed, logging remains active.
 - Logging automatically starts **OFF** after an application process restart. Exiting the app while a session is active also requests a final flush and stop.
