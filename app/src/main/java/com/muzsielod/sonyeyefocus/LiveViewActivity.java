@@ -1099,6 +1099,13 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         if (!resumed || cameraEx == null || normalCamera == null || !previewStarted
                 || capturing || shutterSequenceActive) return;
 
+        // A still capture stops the Sony CameraSequence reader. Treat resumed
+        // preview as a new analysis run so its fallback is allowed to start again
+        // if Android PreviewCallback remains unavailable on this camera.
+        previewCallbackSeen = false;
+        previewSequenceFrameSeen = false;
+        lastSharpnessSampleAt = 0L;
+
         try {
             normalCamera.setPreviewCallback(previewLumaSupported ? sharpnessPreviewCallback : null);
         } catch (Throwable error) {
