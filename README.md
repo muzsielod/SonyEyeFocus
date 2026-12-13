@@ -10,7 +10,7 @@ The target camera is the original ILCE-7 running firmware 3.20 in the Sony PlayM
 - **Target firmware:** 3.20
 - **Runtime:** Sony PlayMemories / Scalar Android environment
 - **Installation:** PMCA-RE
-- **Current app version:** 0.9.21 (version code 32)
+- **Current app version:** 0.9.22 (version code 33)
 
 Compatibility with other camera models or firmware versions is not guaranteed.
 
@@ -114,7 +114,7 @@ Pressing the camera's **MENU** key opens the camera menu. EyeFocus hides its ove
 - The diagnostic screen includes last-session performance measurements: face callback rate, processed/coalesced updates, face-processing time, preview-frame rates, sharpness-calculation time, magnification callback latency, capture-to-preview recovery, and native direct-shutter burst/frame statistics.
 - Diagnostic face callbacks are coalesced to the newest pending result and the on-screen log is capped to a recent rolling window.
 - The shared diagnostic log rotates at about 1 MB, retaining one previous log plus the current log. Reads and exports include only a bounded recent tail from each file.
-- Press **ENTER** or tap **EXPORT LOG FILE (.TXT)** to create or replace **`/mnt/sdcard/LOG/SonyEyeFocusLog.txt`**. The filename is fixed (no camera-clock timestamp is used), and each export replaces the previous snapshot. Export runs off the UI thread. If shared storage is unavailable, the app reports the private app-storage fallback path.
+- Press **ENTER** or tap **EXPORT LOG FILE (.TXT)** to create or replace **`/mnt/sdcard/LOG/SonyEyeFocusLog.txt`**. The filename is fixed (no camera-clock timestamp is used), and each export replaces the previous snapshot. Export runs off the UI thread. On the legacy Scalar runtime, export attempts the actual file write rather than trusting `File.canWrite()`, and reports the SD-card mount and directory state if the write fails. If shared storage is unavailable, the app reports the private app-storage fallback path.
 
 ## Main-menu settings
 
