@@ -1,9 +1,12 @@
 package com.muzsielod.sonyeyefocus;
 
 import android.content.Context;
+import android.content.pm.PackageInfo;
+import android.os.Build;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.Process;
 import android.util.Log;
 
 import java.io.BufferedReader;
@@ -13,20 +16,27 @@ import java.io.FileOutputStream;
 import java.io.InputStreamReader;
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
-/** Non-blocking normal logging with durable synchronous writes for exceptions. */
+/**
+ * Process-wide logging independent of camera preview, diagnostics UI and Activity lifetime.
+ * Normal events are queued to a dedicated writer; fatal exceptions are flushed and synced.
+ */
 final class AppLog {
     private static final String TAG = "SonyEyeFocus";
-    private static final String DIRECTORY = "LOG";
+    private static final String DIRECTORY = "SonyEye";
     private static final String FILE_NAME = "log.txt";
     private static final int MAX_PENDING_ENTRIES = 512;
     private static final long MAX_LOG_FILE_BYTES = 1024L * 1024L;
     private static final int MAX_LOG_READ_BYTES = 256 * 1024;
     private static final int MAX_BATCH_CHARS = 200 * 1024;
+    private static final long FLUSH_TIMEOUT_MS = 4000L;
 
     private static final Object QUEUE_LOCK = new Object();
     private static final Object FILE_LOCK = new Object();
@@ -34,12 +44,25 @@ final class AppLog {
 
     private static boolean crashHandlerInstalled;
     private static boolean drainScheduled;
+    private static boolean fallbackDrainRunning;
     private static long droppedEntries;
     private static Context appContext;
     private static HandlerThread writerThread;
     private static Handler writerHandler;
+    private static volatile boolean externalStorageWriteFailed;
 
     private AppLog() {}
+
+    /** Called by SonyEyeFocusApplication before the first Activity is created. */
+    static synchronized void initialize(Context context) {
+        installCrashHandler(context);
+        Context app = applicationContext(context);
+        synchronized (QUEUE_LOCK) {
+            appContext = app;
+            ensureWriterLocked(app);
+        }
+        writeSessionHeader(app);
+    }
 
     static synchronized void installCrashHandler(final Context context) {
         if (crashHandlerInstalled) return;
@@ -54,63 +77,91 @@ final class AppLog {
                     Log.e(TAG, "Failed to persist uncaught exception", loggingError);
                 }
                 if (previous != null) previous.uncaughtException(thread, error);
-                else error.printStackTrace();
+                else if (error != null) error.printStackTrace();
             }
         });
         crashHandlerInstalled = true;
-        write(app, "Crash logging enabled; diagnostic log=" + filePath(app));
+        write(app, "Crash handler installed; log target=" + expectedExternalPath());
     }
 
-    /** Normal log entries are queued and written off the camera/UI thread. */
+    private static void writeSessionHeader(Context context) {
+        StringBuilder header = new StringBuilder();
+        header.append("============================================================\n");
+        header.append("SONY EYEFOCUS SESSION START\n");
+        header.append("Time: ").append(readableTime(System.currentTimeMillis())).append('\n');
+        header.append("Package: ").append(context == null ? "unknown" : context.getPackageName()).append('\n');
+        try {
+            PackageInfo info = context.getPackageManager().getPackageInfo(
+                    context.getPackageName(), 0);
+            header.append("App version: ").append(info.versionName)
+                    .append(" (code ").append(info.versionCode).append(")\n");
+        } catch (Throwable error) {
+            header.append("App version: unavailable (").append(error).append(")\n");
+        }
+        header.append("Android: ").append(Build.VERSION.RELEASE)
+                .append(" (SDK ").append(Build.VERSION.SDK_INT).append(")\n");
+        header.append("Device: manufacturer=").append(Build.MANUFACTURER)
+                .append(", model=").append(Build.MODEL)
+                .append(", product=").append(Build.PRODUCT)
+                .append(", board=").append(Build.BOARD)
+                .append(", hardware=").append(Build.HARDWARE).append('\n');
+        header.append("Process: pid=").append(Process.myPid())
+                .append(", name=").append(Thread.currentThread().getName()).append('\n');
+        header.append("Camera target: Sony A7 ILCE-7, firmware 3.20 ")
+                .append("(project target; not dynamically queried at startup)\n");
+        header.append("External storage: state=").append(Environment.getExternalStorageState())
+                .append(", root=").append(Environment.getExternalStorageDirectory())
+                .append(", log=").append(expectedExternalPath()).append('\n');
+        header.append("Writer: dedicated background thread; diagnostics screen not required\n");
+        header.append("============================================================");
+        write(context, header.toString());
+    }
+
+    private static String readableTime(long millis) {
+        try {
+            return new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS Z", Locale.US)
+                    .format(new Date(millis));
+        } catch (Throwable ignored) {
+            return String.valueOf(millis);
+        }
+    }
+
+    /** Normal log entries are queued; this method never opens or writes a file. */
     static void write(Context context, String message) {
         String safeMessage = message == null ? "null" : message;
         Log.i(TAG, safeMessage);
-        boolean queued = false;
         synchronized (QUEUE_LOCK) {
+            Context app = applicationContext(context);
+            if (app != null) appContext = app;
             ensureWriterLocked(context);
-            if (writerHandler != null) {
-                if (PENDING.size() >= MAX_PENDING_ENTRIES) {
-                    PENDING.remove(0);
-                    droppedEntries++;
-                }
-                PENDING.add(formatEntry(safeMessage));
-                if (!drainScheduled) {
-                    drainScheduled = true;
-                    queued = writerHandler.post(drainRunnable);
-                    if (!queued) {
-                        drainScheduled = false;
-                        PENDING.remove(PENDING.size() - 1);
-                    }
-                } else {
-                    queued = true;
-                }
+            if (PENDING.size() >= MAX_PENDING_ENTRIES) {
+                PENDING.remove(0);
+                droppedEntries++;
             }
-        }
-        if (!queued) {
-            appendBatch(context, formatEntry(safeMessage), false);
+            PENDING.add(formatEntry(safeMessage));
+            scheduleDrainLocked();
         }
     }
 
-    /** Exceptions are written synchronously and fsynced so failures survive a crash. */
+    /** Exceptions are synchronously flushed and fsynced so the trace survives a crash. */
     static void writeException(Context context, String message, Throwable error) {
         StringWriter trace = new StringWriter();
         if (error != null) error.printStackTrace(new PrintWriter(trace));
         String full = message + (error == null ? "" : "\n" + trace.toString());
         Log.e(TAG, full);
-        // Preserve preceding context before the durable exception record.
         flushPending(context);
-        appendBatch(context, formatEntry(full), true);
+        appendBatch(context, formatEntry("CRITICAL " + full), true);
     }
 
-    private static final Runnable drainRunnable = new Runnable() {
-        public void run() {
-            drainPendingOnWriter();
-        }
-    };
+    private static String formatEntry(String message) {
+        return System.currentTimeMillis() + " [" + Thread.currentThread().getName()
+                + "] " + message + "\n";
+    }
 
     private static void ensureWriterLocked(Context context) {
         if (writerHandler != null) return;
-        appContext = applicationContext(context);
+        Context app = applicationContext(context);
+        if (app != null) appContext = app;
         try {
             writerThread = new HandlerThread("EyeFocusLogWriter");
             writerThread.start();
@@ -118,7 +169,7 @@ final class AppLog {
         } catch (Throwable error) {
             writerHandler = null;
             writerThread = null;
-            Log.e(TAG, "Could not start asynchronous log writer; using direct writes", error);
+            Log.e(TAG, "Could not start HandlerThread; using dedicated fallback writer", error);
         }
     }
 
@@ -128,9 +179,35 @@ final class AppLog {
         return app == null ? context : app;
     }
 
-    private static String formatEntry(String message) {
-        return System.currentTimeMillis() + " " + message + "\n";
+    /** Must be called while QUEUE_LOCK is held. */
+    private static void scheduleDrainLocked() {
+        if (drainScheduled) return;
+        drainScheduled = true;
+        if (writerHandler != null && writerHandler.post(drainRunnable)) return;
+
+        if (fallbackDrainRunning) return;
+        fallbackDrainRunning = true;
+        try {
+            Thread fallback = new Thread(new Runnable() {
+                public void run() {
+                    drainFallbackOnWriter();
+                }
+            }, "EyeFocusLogFallback");
+            fallback.setDaemon(true);
+            fallback.setPriority(Thread.NORM_PRIORITY - 1);
+            fallback.start();
+        } catch (Throwable error) {
+            fallbackDrainRunning = false;
+            drainScheduled = false;
+            Log.e(TAG, "Could not start fallback log writer; entries remain queued", error);
+        }
     }
+
+    private static final Runnable drainRunnable = new Runnable() {
+        public void run() {
+            drainPendingOnWriter();
+        }
+    };
 
     private static void drainPendingOnWriter() {
         while (true) {
@@ -145,20 +222,67 @@ final class AppLog {
                 PENDING.clear();
                 context = appContext;
             }
-            StringBuilder contents = new StringBuilder();
-            for (int i = 0; i < batch.size(); i++) contents.append(batch.get(i));
-            appendBatch(context, contents.toString(), false);
+            appendBatch(context, join(batch), false);
         }
+    }
+
+    /** Fallback writer uses the same queue and never writes on the caller's camera/UI thread. */
+    private static void drainFallbackOnWriter() {
+        while (true) {
+            List<String> batch;
+            Context context;
+            synchronized (QUEUE_LOCK) {
+                if (PENDING.isEmpty()) {
+                    drainScheduled = false;
+                    fallbackDrainRunning = false;
+                    return;
+                }
+                batch = new ArrayList<String>(PENDING);
+                PENDING.clear();
+                context = appContext;
+            }
+            appendBatch(context, join(batch), false);
+        }
+    }
+
+    private static String join(List<String> batch) {
+        StringBuilder contents = new StringBuilder();
+        for (int i = 0; i < batch.size(); i++) contents.append(batch.get(i));
+        return contents.toString();
     }
 
     private static void flushPending(Context context) {
         final CountDownLatch flushed = new CountDownLatch(1);
         Handler handler;
+        boolean drainHere = false;
         synchronized (QUEUE_LOCK) {
             ensureWriterLocked(context);
             handler = writerHandler;
+            if (Thread.currentThread() == writerThread) {
+                drainHere = true;
+            } else if (handler == null) {
+                scheduleDrainLocked();
+            }
         }
-        if (handler == null) return;
+        if (drainHere) {
+            drainPendingOnWriter();
+            return;
+        }
+        if (handler == null) {
+            long deadline = System.currentTimeMillis() + FLUSH_TIMEOUT_MS;
+            synchronized (QUEUE_LOCK) {
+                while ((!PENDING.isEmpty() || fallbackDrainRunning)
+                        && System.currentTimeMillis() < deadline) {
+                    try {
+                        QUEUE_LOCK.wait(100L);
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
+            }
+            return;
+        }
         if (!handler.post(new Runnable() {
             public void run() {
                 try {
@@ -167,9 +291,14 @@ final class AppLog {
                     flushed.countDown();
                 }
             }
-        })) return;
+        })) {
+            synchronized (QUEUE_LOCK) {
+                scheduleDrainLocked();
+            }
+            return;
+        }
         try {
-            flushed.await(1200L, TimeUnit.MILLISECONDS);
+            flushed.await(FLUSH_TIMEOUT_MS, TimeUnit.MILLISECONDS);
         } catch (InterruptedException ignored) {
             Thread.currentThread().interrupt();
         }
@@ -185,13 +314,16 @@ final class AppLog {
             Log.e(TAG, "Cannot encode diagnostic log batch", error);
             return;
         }
+
         synchronized (FILE_LOCK) {
-            File file = getFile();
+            File file = getExternalFile();
             if (file == null) {
+                externalStorageWriteFailed = true;
                 writePrivateFallback(context, "SHARED LOG DIRECTORY UNAVAILABLE:\n"
                         + boundedContents, sync);
                 return;
             }
+
             rotateIfNeeded(file, bytes.length);
             FileOutputStream output = null;
             try {
@@ -199,9 +331,12 @@ final class AppLog {
                 output.write(bytes);
                 output.flush();
                 if (sync) output.getFD().sync();
+                externalStorageWriteFailed = false;
             } catch (Exception error) {
+                externalStorageWriteFailed = true;
                 Log.e(TAG, "Cannot append diagnostic log at " + file.getAbsolutePath(), error);
                 writePrivateFallback(context, "EXTERNAL LOG WRITE FAILED: " + error
+                        + "\nStorage state: " + Environment.getExternalStorageState()
                         + "\nOriginal entries:\n" + boundedContents, sync);
             } finally {
                 if (output != null) try { output.close(); } catch (Exception ignored) {}
@@ -218,7 +353,7 @@ final class AppLog {
                 + contents.substring(start);
     }
 
-    /** Keeps one previous file plus one active file; total shared log storage stays bounded. */
+    /** Retains at most one previous log plus the active log, each around 1 MB. */
     private static void rotateIfNeeded(File file, int incomingBytes) {
         if (file == null || !file.exists()
                 || file.length() + (long) incomingBytes <= MAX_LOG_FILE_BYTES) return;
@@ -262,7 +397,7 @@ final class AppLog {
     static synchronized String readAll(Context context) {
         flushPending(context);
         synchronized (FILE_LOCK) {
-            File file = getFile();
+            File file = externalStorageWriteFailed ? null : getExternalFile();
             if (file == null || !file.exists()) file = getPrivateFile(context);
             if (file == null || !file.exists()) return "No diagnostic log has been created yet.";
 
@@ -299,7 +434,7 @@ final class AppLog {
             }
             reader = new BufferedReader(new InputStreamReader(input, "UTF-8"));
             input = null;
-            if (length > maxBytes) reader.readLine(); // Discard a possibly partial first line.
+            if (length > maxBytes) reader.readLine();
             StringBuilder tail = new StringBuilder();
             String line;
             while ((line = reader.readLine()) != null) tail.append(line).append('\n');
@@ -321,79 +456,72 @@ final class AppLog {
         return "[Earlier diagnostic text hidden in this view.]\n" + text.substring(start);
     }
 
-    /** Exports a bounded current+previous log to one predictable file in the LOG folder. */
+    /**
+     * Forces pending events to disk and syncs the live log. The export control does not
+     * replace the active file; the log is already continuously updated during normal use.
+     */
     static String exportLog(Context context) {
-        String snapshot = readAll(context);
-        File sharedLog = getFile();
-        String sharedFailure = "EXPORT FAILED: shared LOG directory is unavailable";
-
-        if (sharedLog != null) {
-            String result = writeExportSnapshot(sharedLog.getParentFile(), snapshot);
-            if (!result.startsWith("EXPORT FAILED:")) return result;
-            sharedFailure = result;
-        }
-
-        // Keep a useful copy even when the SD card is absent or not writable.
-        File privateLog = getPrivateFile(context);
-        if (privateLog != null) {
-            String fallback = writeExportSnapshot(privateLog.getParentFile(), snapshot);
-            if (!fallback.startsWith("EXPORT FAILED:")) {
-                return fallback + " (private app-storage fallback; not directly visible over USB)";
+        flushPending(context);
+        synchronized (FILE_LOCK) {
+            if (!externalStorageWriteFailed) {
+                File file = getExternalFile();
+                String result = syncFile(file);
+                if (result != null) {
+                    externalStorageWriteFailed = false;
+                    return result + " (live log flushed and synced)";
+                }
+                externalStorageWriteFailed = true;
             }
-            return sharedFailure + "; private fallback also failed: " + fallback;
+
+            File privateFile = getPrivateFile(context);
+            String privateResult = syncFile(privateFile);
+            if (privateResult != null) {
+                return privateResult + " (private app-storage fallback; not directly visible over USB)";
+            }
+            return "EXPORT FAILED: shared and private diagnostic log files could not be synced; "
+                    + "storageState=" + Environment.getExternalStorageState();
         }
-        return sharedFailure + "; private app-storage fallback is unavailable";
     }
 
-    /**
-     * Writes / replaces SonyEyeFocusLog.txt. FileOutputStream(false) creates it when absent
-     * and truncates the previous export when present, avoiding timestamp/name/path issues.
-     */
-    private static String writeExportSnapshot(File directory, String snapshot) {
-        if (directory == null) return "EXPORT FAILED: destination directory is null";
-        if (!directory.isDirectory() && !directory.mkdirs() && !directory.isDirectory()) {
-            return "EXPORT FAILED: cannot create directory " + directory.getAbsolutePath();
-        }
-        if (!directory.isDirectory()) {
-            return "EXPORT FAILED: destination is not a directory: " + directory.getAbsolutePath();
-        }
-        // Do not rely on File.canWrite() here: older Scalar/Android external-storage
-        // mounts can report a false negative even when a direct write is permitted.
-        // FileOutputStream below is the authoritative test; its exception is reported
-        // together with the directory and mount state for camera-side diagnosis.
-
-        File outputFile = new File(directory, "SonyEyeFocusLog.txt");
+    private static String syncFile(File file) {
+        if (file == null) return null;
         FileOutputStream output = null;
         try {
-            output = new FileOutputStream(outputFile, false);
-            output.write(snapshot.getBytes("UTF-8"));
+            File parent = file.getParentFile();
+            if (parent != null && !parent.isDirectory()
+                    && !parent.mkdirs() && !parent.isDirectory()) return null;
+            output = new FileOutputStream(file, true);
             output.flush();
             output.getFD().sync();
-            return outputFile.getAbsolutePath();
+            return file.getAbsolutePath();
         } catch (Exception error) {
-            File parent = outputFile.getParentFile();
-            return "EXPORT FAILED: cannot write " + outputFile.getAbsolutePath() + ": " + error
-                    + " [parentExists=" + (parent != null && parent.exists())
-                    + ", parentIsDirectory=" + (parent != null && parent.isDirectory())
-                    + ", parentCanRead=" + (parent != null && parent.canRead())
-                    + ", parentCanWrite=" + (parent != null && parent.canWrite())
-                    + ", targetExists=" + outputFile.exists()
-                    + ", targetCanWrite=" + outputFile.canWrite()
-                    + ", storageState=" + Environment.getExternalStorageState() + "]";
+            Log.e(TAG, "Could not sync diagnostic log " + file.getAbsolutePath(), error);
+            return null;
         } finally {
             if (output != null) try { output.close(); } catch (Exception ignored) {}
         }
     }
 
     static String filePath(Context context) {
-        File file = getFile();
-        if (file != null) return file.getAbsolutePath();
-        File fallback = getPrivateFile(context);
-        return fallback == null ? "diagnostic storage unavailable"
-                : "SHARED STORAGE FAILED; private fallback: " + fallback.getAbsolutePath();
+        if (externalStorageWriteFailed) {
+            File fallback = getPrivateFile(context);
+            return fallback == null ? "shared storage failed; private fallback unavailable"
+                    : "PRIVATE FALLBACK: " + fallback.getAbsolutePath();
+        }
+        return expectedExternalPath();
     }
 
-    private static File getFile() {
+    private static String expectedExternalPath() {
+        try {
+            File root = Environment.getExternalStorageDirectory();
+            return root == null ? "external storage root unavailable"
+                    : new File(new File(root, DIRECTORY), FILE_NAME).getAbsolutePath();
+        } catch (Throwable error) {
+            return "external log path unavailable: " + error;
+        }
+    }
+
+    private static File getExternalFile() {
         try {
             File root = Environment.getExternalStorageDirectory();
             if (root == null) throw new IllegalStateException("external storage root is null");
