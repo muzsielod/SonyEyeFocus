@@ -10,7 +10,7 @@ The target camera is the original ILCE-7 running firmware 3.20 in the Sony PlayM
 - **Target firmware:** 3.20
 - **Runtime:** Sony PlayMemories / Scalar Android environment
 - **Installation:** PMCA-RE
-- **Current app version:** 0.9.18 (version code 29)
+- **Current app version:** 0.9.19 (version code 30)
 
 Compatibility with other camera models or firmware versions is not guaranteed.
 
@@ -79,10 +79,10 @@ This is **not** the newer ISO Auto Min. SS V12 API, which is not available in th
 
 ### Still capture and continuous shooting
 
-- Captures through Sony `CameraEx.burstableTakePicture`.
-- Stops native preview magnification before requesting the still image and waits for Sony's magnification-disabled callback, with a bounded fallback if the callback is not received.
-- Restarts the preview and eye tracking after capture.
-- Holding the full shutter (S2) requests repeated captures. The app queues requests and allows the preview pipeline to settle between frames to reduce capture/preview conflicts.
+- Uses Sony `CameraEx.startDirectShutter()` when the camera firmware exposes it, allowing the camera's own drive mode to handle physical S2 capture and continuous bursts.
+- While S2 is held, EyeFocus pauses face/eye tracking and preview-analysis work without restarting the camera preview between individual exposures.
+- After S2 is released and the final shutter callback has settled, EyeFocus restarts face detection and resumes face/eye acquisition.
+- If native direct-shutter mode is unavailable, the app falls back to the EyeFocus-managed `CameraEx.burstableTakePicture()` capture loop.
 - Records the requested and read-back minimum-shutter value, ISO, and shutter-speed information around capture for diagnostics.
 
 ### Latest-photo preview
