@@ -94,6 +94,8 @@ final class AppLog {
         if (error != null) error.printStackTrace(new PrintWriter(trace));
         String full = message + (error == null ? "" : "\n" + trace.toString());
         Log.e(TAG, full);
+        // Preserve preceding context before the durable exception record.
+        flushPending(context);
         appendBatch(context, formatEntry(full), true);
     }
 
