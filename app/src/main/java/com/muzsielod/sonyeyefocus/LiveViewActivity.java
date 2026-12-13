@@ -313,6 +313,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     private int eyeSelection;
     private int sensitivity;
+    private int detectionMode;
     private boolean subjectLockEnabled;
     private int lockedSubjectFaceId = -1;
     private long lockedSubjectLastSeenAt;
@@ -336,6 +337,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private ByteBuffer previewSequenceBuffer = ByteBuffer.allocateDirect(256 * 1024);
     private byte[] previewJpegBuffer = new byte[256 * 1024];
     private final int[] sharpnessPixelBuffer = new int[36 * 36];
+    private final PetEyeDetector petEyeDetector = new PetEyeDetector();
     private int previewSequenceEmptyFrames;
     private int previewSequenceErrors;
     private boolean cameraReleasePending;
@@ -346,6 +348,12 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private volatile Point rightEyeForSharpness;
     private final EyePointFilter leftEyeFilter = new EyePointFilter();
     private final EyePointFilter rightEyeFilter = new EyePointFilter();
+    private Point petCandidateLeft;
+    private Point petCandidateRight;
+    private int petCandidateFrames;
+    private long lastPetCandidateAt;
+    private long lastPetStatusAt;
+    private long lastPetPairLogAt;
     private int lastTrackedFaceId = -1;
     private long lastTrackedFaceAt;
     private boolean autoSelectedLeft = true;
@@ -464,7 +472,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private final CameraEx.FaceDetectionListener faceListener =
             new CameraEx.FaceDetectionListener() {
         public void onFaceDetected(final FaceInfo[] faces, CameraEx source) {
-            if (source != cameraEx || !resumed) return;
+            if (source != cameraEx || !resumed
+                    || detectionMode != EyeFocusSettings.DETECT_HUMAN) return;
             if (AppLog.isLoggingEnabled()) PerformanceMonitor.recordFaceCallback(SystemClock.uptimeMillis());
             queueFaceUpdate(faces);
         }
@@ -595,11 +604,15 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         minimumShutterSpeedDenominator = EyeFocusSettings.minAutoIsoShutterDenominator(this);
         eyeSelection = EyeFocusSettings.eyeSelection(this);
         sensitivity = EyeFocusSettings.sensitivity(this);
+        detectionMode = EyeFocusSettings.detectionMode(this);
         eyeLossHoldSeconds = EyeFocusSettings.eyeLossHoldSeconds(this);
         subjectLockEnabled = EyeFocusSettings.subjectLock(this);
         lockedSubjectFaceId = -1;
         lockedSubjectLastSeenAt = 0L;
-        if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this, "Detection backend: Sony CameraEx human face detection only; software pet detection removed");
+        if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this,
+                detectionMode == EyeFocusSettings.DETECT_HUMAN
+                        ? "Detection mode: HUMAN (Sony CameraEx FaceInfo eye landmarks)"
+                        : "Detection mode: PET (isolated local paired-eye analysis on Sony JPEG preview)");
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
@@ -783,7 +796,13 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     + " eyeLossHold=" + EyeFocusSettings.eyeLossHoldLabel(eyeLossHoldSeconds));
 
             setupMagnifier();
-            setupFaceDetection(parameters);
+            if (detectionMode == EyeFocusSettings.DETECT_HUMAN) {
+                setupFaceDetection(parameters);
+            } else {
+                try { cameraEx.setFaceDetectionListener(null); } catch (Throwable ignored) {}
+                if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this,
+                        "PET mode selected: Sony human FaceInfo detection is bypassed");
+            }
             // Apply this last: face-detection setup also writes Camera.Parameters.
             applyMinimumShutterSpeed();
             startPreview();
@@ -828,7 +847,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         handler.removeCallbacks(captureKeyMonitor);
         if (!androidFullShutterEventsSeen) handler.postDelayed(captureKeyMonitor, 80L);
 
-        if (subjectLockEnabled && eyeLossHoldSeconds == 0) {
+        if (detectionMode == EyeFocusSettings.DETECT_HUMAN && subjectLockEnabled && eyeLossHoldSeconds == 0) {
             if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this,
                     "Unlimited subject lock released by shutter; reacquiring subject after burst");
             resetEyeTrackingFilters();
@@ -1114,23 +1133,33 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             normalCamera.startPreview();
             previewStarted = true;
             if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this, "Native preview started; sharpnessCallback=" + previewLumaSupported);
-            try {
-                cameraEx.startFaceDetection(5);
-                faceDetectionStarted = true;
-                if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this, "CameraEx.startFaceDetection(5) requested");
-            } catch (Throwable error) {
+            if (detectionMode == EyeFocusSettings.DETECT_HUMAN) {
+                try {
+                    cameraEx.startFaceDetection(5);
+                    faceDetectionStarted = true;
+                    if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this, "CameraEx.startFaceDetection(5) requested");
+                } catch (Throwable error) {
+                    faceDetectionStarted = false;
+                    if (AppLog.isLoggingEnabled()) AppLog.writeWarning(this, "CameraEx face detection start failed: " + error);
+                }
+            } else {
                 faceDetectionStarted = false;
-                if (AppLog.isLoggingEnabled()) AppLog.writeWarning(this, "CameraEx face detection start failed: " + error);
             }
             handler.removeCallbacks(previewSequenceFallback);
-            if (previewLumaSupported) {
+            if (detectionMode == EyeFocusSettings.DETECT_PET) {
+                if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this,
+                        "PET preview analysis starting immediately through Sony CameraSequence");
+                startSonyPreviewReader();
+            } else if (previewLumaSupported) {
                 handler.postDelayed(previewSequenceFallback, 1600L);
             } else {
                 startSonyPreviewReader();
             }
-            updateStatus(halfPressMagnificationEnabled
-                    ? "Live view - full frame; half-press to magnify"
-                    : "Live view - automatic eye magnification waiting for an eye");
+            updateStatus(detectionMode == EyeFocusSettings.DETECT_PET
+                    ? "PET mode - searching for a stable pair of eyes"
+                    : (halfPressMagnificationEnabled
+                        ? "Live view - full frame; half-press to magnify"
+                        : "Live view - automatic eye magnification waiting for an eye"));
         } catch (Throwable error) {
             if (AppLog.isLoggingEnabled()) AppLog.writeWarning(this, "Preview start failed: " + error);
             updateStatus("Preview start failed: " + error.getClass().getSimpleName());
@@ -1153,7 +1182,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         } catch (Throwable error) {
             if (AppLog.isLoggingEnabled()) AppLog.writeWarning(this, "Preview callback restart after shutter release failed: " + error);
         }
-        if (!faceDetectionStarted) {
+        if (detectionMode == EyeFocusSettings.DETECT_HUMAN && !faceDetectionStarted) {
             try {
                 cameraEx.startFaceDetection(5);
                 faceDetectionStarted = true;
@@ -1164,7 +1193,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         }
 
         handler.removeCallbacks(previewSequenceFallback);
-        if (previewLumaSupported) {
+        if (previewLumaSupported && detectionMode == EyeFocusSettings.DETECT_HUMAN) {
             handler.postDelayed(previewSequenceFallback, 1600L);
         } else {
             if (previewSequenceRestart != null) handler.removeCallbacks(previewSequenceRestart);
@@ -1419,6 +1448,15 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private void processSonyPreviewBitmap(Bitmap bitmap, boolean firstFrame) {
         long now = SystemClock.uptimeMillis();
         if (AppLog.isLoggingEnabled()) PerformanceMonitor.recordSonyPreviewFrame(now);
+        if (detectionMode == EyeFocusSettings.DETECT_PET) {
+            final PetEyeDetector.EyePair pair = petEyeDetector.findEyePair(bitmap);
+            final long detectedAt = now;
+            handler.post(new Runnable() {
+                public void run() {
+                    applyPetEyePair(pair, detectedAt);
+                }
+            });
+        }
         Point left = copyPoint(leftEyeForSharpness);
         Point right = copyPoint(rightEyeForSharpness);
         boolean transitioned = false;
@@ -1451,6 +1489,116 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 }
             });
         }
+    }
+
+    private void applyPetEyePair(PetEyeDetector.EyePair pair, long detectedAt) {
+        if (detectionMode != EyeFocusSettings.DETECT_PET || !resumed
+                || cameraMenuOpen || cameraEx == null || capturing || shutterSequenceActive) return;
+
+        if (pair == null) {
+            if (petCandidateLeft != null && detectedAt - lastPetCandidateAt > 700L) {
+                resetPetCandidate();
+            }
+            return;
+        }
+
+        Point left = pair.leftEye;
+        Point right = pair.rightEye;
+        boolean continuous = petCandidateLeft != null && petCandidateRight != null
+                && detectedAt - lastPetCandidateAt <= 700L
+                && petPairIsContinuous(left, right);
+        if (!continuous) {
+            petCandidateLeft = copyPoint(left);
+            petCandidateRight = copyPoint(right);
+            petCandidateFrames = 1;
+        } else {
+            petCandidateLeft = blendPoint(petCandidateLeft, left, 0.38f);
+            petCandidateRight = blendPoint(petCandidateRight, right, 0.38f);
+            petCandidateFrames = Math.min(4, petCandidateFrames + 1);
+        }
+        lastPetCandidateAt = detectedAt;
+
+        if (petCandidateFrames < 4) {
+            if (detectedAt - lastPetStatusAt > 900L) {
+                lastPetStatusAt = detectedAt;
+                updateStatus("PET mode - confirming eye pair " + petCandidateFrames + "/4");
+            }
+            return;
+        }
+
+        float alpha = sensitivity == EyeFocusSettings.SENS_LOW ? 0.24f
+                : (sensitivity == EyeFocusSettings.SENS_HIGH ? 0.58f : 0.40f);
+        Point filteredLeft = leftEyeFilter.update(copyPoint(petCandidateLeft), detectedAt, alpha);
+        Point filteredRight = rightEyeFilter.update(copyPoint(petCandidateRight), detectedAt, alpha);
+        if (filteredLeft == null || filteredRight == null) return;
+
+        currentFaceCenter = null;
+        leftEyePoint = filteredLeft;
+        rightEyePoint = filteredRight;
+        leftEyeForSharpness = copyPoint(filteredLeft);
+        rightEyeForSharpness = copyPoint(filteredRight);
+        Point selected = selectPetEye();
+        if (selected == null) return;
+
+        currentEye = copyPoint(selected);
+        lastEyeSeenAt = detectedAt;
+        if (!halfPressMagnificationEnabled || halfShutterHeld) {
+            updateEyeMagnification(currentEye);
+        }
+        updateEyeOverlay();
+        if (detectedAt - lastPetStatusAt > 900L) {
+            lastPetStatusAt = detectedAt;
+            updateStatus("PET eye pair locked - " + EyeFocusSettings.eyeLabel(eyeSelection));
+        }
+        if (AppLog.isLoggingEnabled() && detectedAt - lastPetPairLogAt > 2000L) {
+            lastPetPairLogAt = detectedAt;
+            AppLog.writeEvent(this, "Stable PET eye pair confirmed after " + petCandidateFrames
+                    + " frames: left=" + filteredLeft + " right=" + filteredRight
+                    + " selected=" + currentEye + " pairScore=" + pair.score);
+        }
+    }
+
+    private boolean petPairIsContinuous(Point left, Point right) {
+        int leftDx = left.x - petCandidateLeft.x;
+        int leftDy = left.y - petCandidateLeft.y;
+        int rightDx = right.x - petCandidateRight.x;
+        int rightDy = right.y - petCandidateRight.y;
+        if (leftDx * leftDx + leftDy * leftDy > 180 * 180) return false;
+        if (rightDx * rightDx + rightDy * rightDy > 180 * 180) return false;
+        int oldSpacing = petCandidateRight.x - petCandidateLeft.x;
+        int newSpacing = right.x - left.x;
+        return Math.abs(newSpacing - oldSpacing) <= 180;
+    }
+
+    private static Point blendPoint(Point previous, Point current, float amount) {
+        return new Point(
+                Math.round(previous.x * (1.0f - amount) + current.x * amount),
+                Math.round(previous.y * (1.0f - amount) + current.y * amount));
+    }
+
+    private Point selectPetEye() {
+        Point left = leftEyePoint;
+        Point right = rightEyePoint;
+        if (eyeSelection == EyeFocusSettings.EYE_LEFT) return left != null ? left : right;
+        if (eyeSelection == EyeFocusSettings.EYE_RIGHT) return right != null ? right : left;
+        if (left == null) return right;
+        if (right == null) return left;
+
+        long leftDistance = (long) left.x * left.x + (long) left.y * left.y;
+        long rightDistance = (long) right.x * right.x + (long) right.y * right.y;
+        if (autoSelectedLeft) {
+            if (rightDistance + 3600L < leftDistance) autoSelectedLeft = false;
+        } else if (leftDistance + 3600L < rightDistance) {
+            autoSelectedLeft = true;
+        }
+        return autoSelectedLeft ? left : right;
+    }
+
+    private void resetPetCandidate() {
+        petCandidateLeft = null;
+        petCandidateRight = null;
+        petCandidateFrames = 0;
+        lastPetCandidateAt = 0L;
     }
 
     private void stopSonyPreviewReader() {
@@ -1513,7 +1661,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private void processFaces(FaceInfo[] faces) {
-        if (!resumed || cameraMenuOpen || cameraEx == null || capturing || shutterSequenceActive) return;
+        if (!resumed || cameraMenuOpen || cameraEx == null || capturing || shutterSequenceActive
+                || detectionMode != EyeFocusSettings.DETECT_HUMAN) return;
         long now = SystemClock.uptimeMillis();
 
         if (faces == null || faces.length == 0) {
@@ -1708,7 +1857,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     private void capture() {
         if (cameraEx == null || normalCamera == null || capturing || !previewStarted) return;
-        if (subjectLockEnabled && eyeLossHoldSeconds == 0) {
+        if (detectionMode == EyeFocusSettings.DETECT_HUMAN && subjectLockEnabled && eyeLossHoldSeconds == 0) {
             if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this, "Unlimited subject lock released by shutter; reacquiring subject after capture");
             resetEyeTrackingFilters();
             currentEye = null;
@@ -2104,6 +2253,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private void clearEyeOverlayTargets() {
+        resetPetCandidate();
         currentEye = null;
         leftEyePoint = null;
         rightEyePoint = null;
@@ -2118,6 +2268,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private void resetEyeTrackingFilters() {
+        resetPetCandidate();
         leftEyeFilter.reset();
         rightEyeFilter.reset();
         lastTrackedFaceId = -1;

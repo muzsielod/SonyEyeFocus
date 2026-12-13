@@ -10,7 +10,7 @@ The target camera is the original ILCE-7 running firmware 3.20 in the Sony PlayM
 - **Target firmware:** 3.20
 - **Runtime:** Sony PlayMemories / Scalar Android environment
 - **Installation:** PMCA-RE
-- **Current app version:** 0.9.36 (version code 47)
+- **Current app version:** 0.9.37 (version code 48)
 
 Compatibility with other camera models or firmware versions is not guaranteed.
 
@@ -132,6 +132,7 @@ The menu provides:
 
 | Setting | Available values / behaviour |
 |---|---|
+| DETECTION MODE | HUMAN (default) / PET (explicitly selected) |
 | MAGNIFICATION MODE | AUTO / HALF-PRESS ONLY |
 | MAGNIFICATION LEVEL | 2.0x / 4.0x / 5.9x / MAX |
 | AUTO ISO MIN SHUTTER | AUTO / 1/30 / 1/60 / 1/125 / 1/250 / 1/500 / 1/1000 |
@@ -171,7 +172,7 @@ See [BUILDING.md](BUILDING.md) for the developer build and installation workflow
 ## Limitations
 
 - EyeFocus is a **manual-focus assistance tool**. It does not drive lens autofocus, guarantee that the detected eye is the intended subject, or guarantee that the final photograph is in focus.
-- Detection depends on the camera's built-in human face/eye metadata. It is not a general-purpose animal-eye or pet-eye detector.
+- HUMAN detection depends on the camera's built-in FaceInfo human face/eye metadata. PET mode uses a separate experimental paired-dark-pupil / brighter-surround heuristic on the JPEG preview; it requires four stable frames and is not a trained animal detector. There is deliberately no automatic switching between Human and Pet modes.
 - Sharpness feedback is calculated from preview frames and is an estimate, not a calibrated focus measurement.
 - Native magnification, face-detection metadata, and the minimum-shutter API are camera-specific. The project targets the original ILCE-7 with firmware 3.20; behaviour on other Sony bodies is unverified.
 - Experimental camera software may behave unexpectedly or affect normal camera operation. Back up important photographs and stop using the app if the camera behaves abnormally.

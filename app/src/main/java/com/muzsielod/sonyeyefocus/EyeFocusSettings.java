@@ -13,6 +13,11 @@ final class EyeFocusSettings {
     static final String EYE_LOSS_HOLD = "eye_loss_hold_seconds";
     static final String MIN_AUTO_ISO_SHUTTER = "min_auto_iso_shutter_denominator";
     static final String SUBJECT_LOCK = "subject_lock";
+    static final String DETECTION_MODE = "detection_mode";
+
+    static final int DETECT_HUMAN = 0;
+    static final int DETECT_PET = 1;
+    private static final int LEGACY_DETECT_AUTO = 2;
 
     static final int EYE_AUTO = 0;
     static final int EYE_LEFT = 1;
@@ -93,6 +98,29 @@ final class EyeFocusSettings {
 
     static int sensitivity(Context context) {
         return clamp(prefs(context).getInt(SENSITIVITY, SENS_MEDIUM), SENS_LOW, SENS_HIGH);
+    }
+
+    /**
+     * HUMAN is the safe default. AUTO from older app versions is migrated to
+     * HUMAN so an upgrade never silently enables the experimental Pet detector.
+     */
+    static int detectionMode(Context context) {
+        SharedPreferences preferences = prefs(context);
+        int saved = preferences.getInt(DETECTION_MODE, DETECT_HUMAN);
+        if (saved == DETECT_PET) return DETECT_PET;
+        if (saved != DETECT_HUMAN) {
+            preferences.edit().putInt(DETECTION_MODE, DETECT_HUMAN).commit();
+        }
+        return DETECT_HUMAN;
+    }
+
+    static void setDetectionMode(Context context, int value) {
+        int mode = value == DETECT_PET ? DETECT_PET : DETECT_HUMAN;
+        prefs(context).edit().putInt(DETECTION_MODE, mode).commit();
+    }
+
+    static String detectionModeLabel(int value) {
+        return value == DETECT_PET ? "PET" : "HUMAN";
     }
 
     /** 0 means hold the last magnified position until the shutter is pressed. */
