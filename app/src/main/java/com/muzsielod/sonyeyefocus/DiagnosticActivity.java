@@ -222,6 +222,7 @@ public final class DiagnosticActivity extends Activity implements SurfaceHolder.
 
         setContentView(root);
         setVisibleLog(AppLog.readRecent(this, MAX_VISIBLE_LOG_CHARS));
+        AppLog.writeEvent(this, "Diagnostic screen opened by long-pressing Delete in the main menu.");
         log("Diagnostic screen opened by long-pressing Delete in the main menu.");
         log("Android release=" + android.os.Build.VERSION.RELEASE
                 + " SDK=" + android.os.Build.VERSION.SDK_INT
@@ -462,7 +463,7 @@ public final class DiagnosticActivity extends Activity implements SurfaceHolder.
 
     private void log(String message) {
         final String line = message;
-        AppLog.write(this, message);
+        AppLog.writeEvent(this, message);
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
             appendVisibleLog(line);
         } else {
