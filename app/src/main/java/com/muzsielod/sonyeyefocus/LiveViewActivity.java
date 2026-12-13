@@ -352,6 +352,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private long lastSharpnessSampleAt;
     private long lastSharpnessUiAt;
     private static final long EYE_OVERLAY_STALE_MS = 600L;
+    // Permit a short face-centre fallback when Sony temporarily omits eye landmarks.
+    private static final long FACE_CENTER_TARGET_MAX_AGE_MS = 1400L;
     private int eyeLossHoldSeconds = 4;
     private String lastStatusMessage = "Opening Sony camera...";
 
@@ -361,6 +363,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private int lastEyeY = Integer.MIN_VALUE;
 
     private Point currentEye;
+    // Used only as a temporary native magnification target when FaceInfo has no eye points.
+    // The visible overlay remains eye-only.
+    private Point currentFaceCenter;
 
     private final Runnable lossMonitor = new Runnable() {
         public void run() {
@@ -373,6 +378,10 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 if (AppLog.isLoggingEnabled()) AppLog.writeEvent(LiveViewActivity.this,
                         "Eye markers cleared after " + EYE_OVERLAY_STALE_MS
                                 + "ms without fresh eye coordinates; subject hold unchanged");
+            }
+            if (!shutterSequenceActive && currentFaceCenter != null && lastTrackedFaceAt > 0L
+                    && now - lastTrackedFaceAt > FACE_CENTER_TARGET_MAX_AGE_MS) {
+                currentFaceCenter = null;
             }
             if (!shutterSequenceActive && eyeLossHoldSeconds > 0 && lastEyeSeenAt > 0
                     && now - lastEyeSeenAt > eyeLossHoldSeconds * 1000L) {
@@ -1566,6 +1575,10 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
         lastTrackedFaceId = best.id;
         lastTrackedFaceAt = now;
+        currentFaceCenter = null;
+        if (best.rect != null && best.rect.width() > 0 && best.rect.height() > 0) {
+            currentFaceCenter = normalizePoint(new Point(best.rect.centerX(), best.rect.centerY()));
+        }
 
         Point rawLeft = normalizePoint(best.leftEye);
         Point rawRight = normalizePoint(best.rightEye);
@@ -1588,8 +1601,14 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             smoothedMagnificationEye = null;
             leftSharpness.reset();
             rightSharpness.reset();
+            Point fallbackTarget = currentMagnificationTarget(now);
+            if ((!halfPressMagnificationEnabled || halfShutterHeld) && fallbackTarget != null) {
+                updateEyeMagnification(fallbackTarget);
+                updateStatus("Face detected - using face centre until eye points return");
+            } else {
+                updateStatus("Face found, but eye coordinates are unavailable");
+            }
             updateEyeOverlay();
-            updateStatus("Face found, but eye coordinates are unavailable");
             if (now - lastEyeLogAt > 2000L) {
                 lastEyeLogAt = now;
                 if (AppLog.isLoggingEnabled()) AppLog.write(this, "Face has no usable eye points. id=" + best.id
@@ -1623,6 +1642,20 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                         + " preview=" + previewWidth + "x" + previewHeight);
             }
         }
+    }
+
+    /**
+     * Prefer an actual eye landmark. When Sony omits both eye points, use the
+     * centre of the most recently detected face for native zoom only. This does
+     * not draw a fake eye marker and expires quickly if face detection is lost.
+     */
+    private Point currentMagnificationTarget(long now) {
+        if (currentEye != null) return currentEye;
+        if (currentFaceCenter != null && lastTrackedFaceAt > 0L
+                && now - lastTrackedFaceAt <= FACE_CENTER_TARGET_MAX_AGE_MS) {
+            return currentFaceCenter;
+        }
+        return null;
     }
 
     private Point selectEye(FaceInfo face) {
@@ -2405,7 +2438,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 boolean retryTriggerActive = resumed && previewStarted
                         && (!halfPressMagnificationEnabled || halfShutterHeld)
                         && !capturing && !shutterSequenceActive && !cameraMenuOpen;
-                final boolean retryScheduled = retryTriggerActive && currentEye != null
+                final boolean retryScheduled = retryTriggerActive
+                        && currentMagnificationTarget(SystemClock.uptimeMillis()) != null
                         && magnificationTimeoutRetries < MAX_MAGNIFICATION_TIMEOUT_RETRIES;
                 if (retryScheduled) {
                     magnificationTimeoutRetries++;
@@ -2416,11 +2450,12 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                                     || magnificationRequestPending || magnified
                                     || !resumed || !previewStarted
                                     || (halfPressMagnificationEnabled && !halfShutterHeld)
-                                    || capturing || shutterSequenceActive || cameraMenuOpen
-                                    || currentEye == null) return;
+                                    || capturing || shutterSequenceActive || cameraMenuOpen) return;
+                            Point retryTarget = currentMagnificationTarget(SystemClock.uptimeMillis());
+                            if (retryTarget == null) return;
                             if (AppLog.isLoggingEnabled()) AppLog.writeEvent(LiveViewActivity.this,
                                     "Reasserting native eye magnification after missing callback (one bounded retry)");
-                            updateEyeMagnification(copyPoint(currentEye));
+                            updateEyeMagnification(copyPoint(retryTarget));
                         }
                     }, MAGNIFICATION_RETRY_DELAY_MS);
                 }
@@ -2460,7 +2495,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             magnifierLimit = limit;
             magnifierX = nextX;
             magnifierY = nextY;
-            magnificationEye = copyPoint(currentEye);
+            magnificationEye = copyPoint(smoothedMagnificationEye);
             lastMagnifierUpdateAt = SystemClock.uptimeMillis();
             if (AppLog.isLoggingEnabled()) AppLog.write(this, (halfPressMagnificationEnabled ? "Half-press" : "Automatic")
                     + " eye magnification request level=" + level
@@ -2517,8 +2552,13 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             smoothedMagnificationEye = null;
             if (AppLog.isLoggingEnabled()) AppLog.write(this, "Half-shutter press detected via " + source
                     + "; mode=" + (halfPressMagnificationEnabled ? "half-press-only" : "automatic"));
-            if (halfPressMagnificationEnabled && currentEye != null) {
-                updateEyeMagnification(currentEye);
+            Point target = currentMagnificationTarget(SystemClock.uptimeMillis());
+            if (halfPressMagnificationEnabled && target != null) {
+                updateEyeMagnification(target);
+                if (currentEye == null && AppLog.isLoggingEnabled()) {
+                    AppLog.writeEvent(LiveViewActivity.this,
+                            "S1 pressed without eye landmarks; using fresh face-centre zoom target");
+                }
             } else if (halfPressMagnificationEnabled) {
                 updateStatus("Half-press held - waiting for face/eye detection");
             }
