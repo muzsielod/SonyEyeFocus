@@ -10,7 +10,7 @@ The target camera is the original ILCE-7 running firmware 3.20 in the Sony PlayM
 - **Target firmware:** 3.20
 - **Runtime:** Sony PlayMemories / Scalar Android environment
 - **Installation:** PMCA-RE
-- **Current app version:** 0.9.25 (version code 36)
+- **Current app version:** 0.9.26 (version code 37)
 
 Compatibility with other camera models or firmware versions is not guaranteed.
 
@@ -31,6 +31,9 @@ Compatibility with other camera models or firmware versions is not guaranteed.
 - The app currently uses Sony's human face-detection metadata only. Software pet-eye detection is not included.
 
 ### Native eye magnification
+
+- When Android delivers the physical S1 half-press key events, those press/release events are authoritative. ScalarInput key-status polling is used only as a fallback when no Android S1 event stream is available, avoiding stale or temporarily invalid poll states overriding a real half-press.
+- ScalarInput polling distinguishes an unavailable key status from a released key; an unavailable status is not interpreted as a release.
 
 The **MAGNIFICATION MODE** setting offers two behaviours:
 
