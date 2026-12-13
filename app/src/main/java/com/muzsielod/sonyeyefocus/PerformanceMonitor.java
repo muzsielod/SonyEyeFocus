@@ -45,6 +45,7 @@ final class PerformanceMonitor {
         magnificationLatencyTotalMs = magnificationLatencyMaxMs = 0L;
         pendingMagnificationAt = 0L;
         captures = captureRecoveryTotalMs = captureRecoveryMaxMs = 0L;
+        captureRecoveryCount = 0L;
         pendingCaptureAt = 0L;
     }
 
@@ -105,6 +106,7 @@ final class PerformanceMonitor {
         if (pendingCaptureAt <= 0L) return;
         long recovery = Math.max(0L, now - pendingCaptureAt);
         captureRecoveryTotalMs += recovery;
+        captureRecoveryCount++;
         captureRecoveryMaxMs = Math.max(captureRecoveryMaxMs, recovery);
         pendingCaptureAt = 0L;
     }
