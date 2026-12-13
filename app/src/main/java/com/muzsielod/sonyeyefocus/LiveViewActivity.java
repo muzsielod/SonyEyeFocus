@@ -237,6 +237,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     // Once Android delivers S1 key events, do not let an unsynchronised ScalarInput
     // poll override those authoritative press/release transitions.
     private boolean androidHalfPressEventsSeen;
+    // As with S1, Android's physical S2 down/up events take priority over
+    // ScalarInput polling once this camera session has delivered the stream.
+    private boolean androidFullShutterEventsSeen;
     private boolean androidS1_1Down;
     private boolean androidS1_2Down;
     private boolean magnified;
@@ -610,6 +613,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         magnificationChoice = EyeFocusSettings.magnificationChoice(this);
         minimumShutterSpeedDenominator = EyeFocusSettings.minAutoIsoShutterDenominator(this);
         androidHalfPressEventsSeen = false;
+        androidFullShutterEventsSeen = false;
         androidS1_1Down = false;
         androidS1_2Down = false;
         int initialHalfPressState = readHalfShutterPollState();
@@ -2477,12 +2481,24 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private final Runnable captureKeyMonitor = new Runnable() {
         public void run() {
             if (!resumed || isFinishing()) return;
-            if (shutterHeld && isScalarKeyKnownReleased(ScalarInput.ISV_KEY_S2)) {
+            if (shutterHeld && !androidFullShutterEventsSeen
+                    && isScalarKeyKnownReleased(ScalarInput.ISV_KEY_S2)) {
                 handleShutterReleased("ScalarInput key-status polling");
             }
-            if (shutterHeld) handler.postDelayed(this, 80L);
+            if (shutterHeld && !androidFullShutterEventsSeen) {
+                handler.postDelayed(this, 80L);
+            }
         }
     };
+
+    private void noteAndroidFullShutterEvent(String source) {
+        if (androidFullShutterEventsSeen) return;
+        androidFullShutterEventsSeen = true;
+        if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this,
+                "Android S2 key-event stream detected; ScalarInput release polling disabled ("
+                        + source + ")");
+        handler.removeCallbacks(captureKeyMonitor);
+    }
 
     private void handleShutterReleased(String source) {
         if (!shutterHeld && !shutterSequenceActive) return;
@@ -2589,14 +2605,16 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         if (event.getAction() == KeyEvent.ACTION_DOWN
-                && isKey(event, ScalarInput.ISV_KEY_S2, KeyEvent.KEYCODE_CAMERA)
-                && nativeDirectShutterEnabled) {
+                && isKey(event, ScalarInput.ISV_KEY_S2, KeyEvent.KEYCODE_CAMERA)) {
+            noteAndroidFullShutterEvent("Android key-down");
+            if (nativeDirectShutterEnabled) {
             // Record the press before forwarding it, then let Activity/firmware
             // dispatch deliver the hardware S2 event to CameraEx DirectShutter.
             if (event.getRepeatCount() == 0 && !shutterHeld) {
                 beginNativeDirectShutterSequence();
+                }
+                return super.dispatchKeyEvent(event);
             }
-            return super.dispatchKeyEvent(event);
         }
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
             if (isKey(event, ScalarInput.ISV_KEY_MENU, KeyEvent.KEYCODE_MENU)
@@ -2621,6 +2639,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             return onKeyUp(event.getKeyCode(), event);
         } else if (event.getAction() == KeyEvent.ACTION_UP
                 && isKey(event, ScalarInput.ISV_KEY_S2, KeyEvent.KEYCODE_CAMERA)) {
+            noteAndroidFullShutterEvent("Android key-up");
             handleShutterReleased("Android key-up");
             // In native direct-shutter mode, let the camera receive the physical
             // key-up so its continuous-drive sequence terminates at the right time.
