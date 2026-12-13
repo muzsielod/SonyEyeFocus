@@ -2118,6 +2118,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         autoSelectedLeft = true;
         lockedSubjectFaceId = -1;
         lockedSubjectLastSeenAt = 0L;
+        currentFaceCenter = null;
         smoothedMagnificationEye = null;
     }
 
