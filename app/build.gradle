@@ -8,8 +8,8 @@ android {
         applicationId "com.muzsielod.sonyeyefocus"
         minSdkVersion 10
         targetSdkVersion 10
-        versionCode 48
-        versionName "0.9.37-manual-human-pet"
+        versionCode 49
+        versionName "0.9.38-pet-stability"
     }
 
     compileOptions {

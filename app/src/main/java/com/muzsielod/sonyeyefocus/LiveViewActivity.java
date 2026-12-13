@@ -352,8 +352,16 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private Point petCandidateRight;
     private int petCandidateFrames;
     private long lastPetCandidateAt;
+    private Point petLockedLeft;
+    private Point petLockedRight;
     private long lastPetStatusAt;
     private long lastPetPairLogAt;
+    private long petStatsWindowStartedAt;
+    private int petStatsFrames;
+    private int petStatsPairs;
+    private static final int PET_INITIAL_CONFIRM_FRAMES = 4;
+    private static final int PET_SWITCH_CONFIRM_FRAMES = 6;
+    private static final int PET_LOCK_MATCH_DISTANCE = 220;
     private int lastTrackedFaceId = -1;
     private long lastTrackedFaceAt;
     private boolean autoSelectedLeft = true;
@@ -1453,6 +1461,21 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         if (detectionMode == EyeFocusSettings.DETECT_PET) {
             final PetEyeDetector.EyePair pair = petEyeDetector.findEyePair(bitmap);
             final long detectedAt = now;
+            petStatsFrames++;
+            if (pair != null) petStatsPairs++;
+            if (petStatsWindowStartedAt == 0L) petStatsWindowStartedAt = detectedAt;
+            if (detectedAt - petStatsWindowStartedAt >= 5000L) {
+                final int frames = petStatsFrames;
+                final int pairs = petStatsPairs;
+                petStatsFrames = 0;
+                petStatsPairs = 0;
+                petStatsWindowStartedAt = detectedAt;
+                if (AppLog.isLoggingEnabled()) {
+                    int percent = frames > 0 ? (pairs * 100) / frames : 0;
+                    AppLog.writeEvent(this, "PET detector statistics: previewFrames=" + frames
+                            + " pairedCandidates=" + pairs + " candidateRate=" + percent + "%");
+                }
+            }
             handler.post(new Runnable() {
                 public void run() {
                     applyPetEyePair(pair, detectedAt);
@@ -1506,50 +1529,78 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
         Point left = pair.leftEye;
         Point right = pair.rightEye;
+
+        // Once locked, follow small movements directly. A different pair becomes
+        // a challenger and must stabilise for six frames before replacing the
+        // current target, avoiding zoom oscillation from a single false pair.
+        if (petLockedLeft != null && petLockedRight != null
+                && petPairMatchesLocked(left, right)) {
+            petLockedLeft = blendPoint(petLockedLeft, left, 0.30f);
+            petLockedRight = blendPoint(petLockedRight, right, 0.30f);
+            resetPetCandidate();
+            applyConfirmedPetPair(pair.score, detectedAt, PET_SWITCH_CONFIRM_FRAMES, false);
+            return;
+        }
+
         boolean continuous = petCandidateLeft != null && petCandidateRight != null
                 && detectedAt - lastPetCandidateAt <= 700L
                 && petPairIsContinuous(left, right);
         if (!continuous) {
-            if (petCandidateFrames >= 4) {
-                // A new pair that jumps away from the locked pair must be
-                // reconfirmed; do not keep magnifying the previous animal.
-                if (magnified || magnificationRequestPending || magnificationMayBeActive) {
-                    stopHalfPressMagnification("PET eye pair changed - confirming new pair");
-                }
-                currentEye = null;
-                currentFaceCenter = null;
-                leftEyePoint = rightEyePoint = null;
-                leftEyeForSharpness = rightEyeForSharpness = null;
-                leftEyeFilter.reset();
-                rightEyeFilter.reset();
-                leftSharpness.reset();
-                rightSharpness.reset();
-                smoothedMagnificationEye = null;
-                lastEyeSeenAt = 0L;
-                updateEyeOverlay();
-            }
             petCandidateLeft = copyPoint(left);
             petCandidateRight = copyPoint(right);
             petCandidateFrames = 1;
         } else {
             petCandidateLeft = blendPoint(petCandidateLeft, left, 0.38f);
             petCandidateRight = blendPoint(petCandidateRight, right, 0.38f);
-            petCandidateFrames = Math.min(4, petCandidateFrames + 1);
+            petCandidateFrames = Math.min(PET_SWITCH_CONFIRM_FRAMES, petCandidateFrames + 1);
         }
         lastPetCandidateAt = detectedAt;
 
-        if (petCandidateFrames < 4) {
+        int requiredFrames = petLockedLeft == null
+                ? PET_INITIAL_CONFIRM_FRAMES : PET_SWITCH_CONFIRM_FRAMES;
+        if (petCandidateFrames < requiredFrames) {
             if (detectedAt - lastPetStatusAt > 900L) {
                 lastPetStatusAt = detectedAt;
-                updateStatus("PET mode - confirming eye pair " + petCandidateFrames + "/4");
+                updateStatus("PET mode - confirming eye pair "
+                        + petCandidateFrames + "/" + requiredFrames);
             }
             return;
         }
 
+        boolean switching = petLockedLeft != null;
+        petLockedLeft = copyPoint(petCandidateLeft);
+        petLockedRight = copyPoint(petCandidateRight);
+        int confirmedFrames = petCandidateFrames;
+        resetPetCandidate();
+        if (switching) {
+            smoothedMagnificationEye = null;
+            if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this,
+                    "PET eye pair switched after " + confirmedFrames
+                            + " stable challenger frames; new pairScore=" + pair.score);
+        }
+        applyConfirmedPetPair(pair.score, detectedAt, confirmedFrames, switching);
+    }
+
+    private boolean petPairMatchesLocked(Point left, Point right) {
+        int leftDx = left.x - petLockedLeft.x;
+        int leftDy = left.y - petLockedLeft.y;
+        int rightDx = right.x - petLockedRight.x;
+        int rightDy = right.y - petLockedRight.y;
+        if (leftDx * leftDx + leftDy * leftDy
+                > PET_LOCK_MATCH_DISTANCE * PET_LOCK_MATCH_DISTANCE) return false;
+        if (rightDx * rightDx + rightDy * rightDy
+                > PET_LOCK_MATCH_DISTANCE * PET_LOCK_MATCH_DISTANCE) return false;
+        int oldSpacing = petLockedRight.x - petLockedLeft.x;
+        int newSpacing = right.x - left.x;
+        return Math.abs(newSpacing - oldSpacing) <= PET_LOCK_MATCH_DISTANCE;
+    }
+
+    private void applyConfirmedPetPair(int pairScore, long detectedAt,
+            int confirmedFrames, boolean switched) {
         float alpha = sensitivity == EyeFocusSettings.SENS_LOW ? 0.24f
                 : (sensitivity == EyeFocusSettings.SENS_HIGH ? 0.58f : 0.40f);
-        Point filteredLeft = leftEyeFilter.update(copyPoint(petCandidateLeft), detectedAt, alpha);
-        Point filteredRight = rightEyeFilter.update(copyPoint(petCandidateRight), detectedAt, alpha);
+        Point filteredLeft = leftEyeFilter.update(copyPoint(petLockedLeft), detectedAt, alpha);
+        Point filteredRight = rightEyeFilter.update(copyPoint(petLockedRight), detectedAt, alpha);
         if (filteredLeft == null || filteredRight == null) return;
 
         currentFaceCenter = null;
@@ -1572,11 +1623,14 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         }
         if (AppLog.isLoggingEnabled() && detectedAt - lastPetPairLogAt > 2000L) {
             lastPetPairLogAt = detectedAt;
-            AppLog.writeEvent(this, "Stable PET eye pair confirmed after " + petCandidateFrames
+            AppLog.writeEvent(this, "Stable PET eye pair confirmed after " + confirmedFrames
                     + " frames: left=" + filteredLeft + " right=" + filteredRight
-                    + " selected=" + currentEye + " pairScore=" + pair.score);
+                    + " selected=" + currentEye + " pairScore=" + pairScore
+                    + (switched ? " switched=true" : " switched=false"));
         }
     }
+
+    private boolean petPairIsContinuous(Point left, Point right) {
 
     private boolean petPairIsContinuous(Point left, Point right) {
         int leftDx = left.x - petCandidateLeft.x;
@@ -2289,6 +2343,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     private void resetEyeTrackingFilters() {
         resetPetCandidate();
+        petLockedLeft = null;
+        petLockedRight = null;
         leftEyeFilter.reset();
         rightEyeFilter.reset();
         lastTrackedFaceId = -1;

@@ -125,7 +125,9 @@ final class PetEyeDetector {
         int bestScore = 0;
         int bestLeft = -1;
         int bestRight = -1;
-        int minSeparation = Math.max(7, gridWidth / 20);
+        // Reject very close pairs: these were a recurring source of false matches
+        // in the first on-camera tests (small texture details / screen pixels).
+        int minSeparation = Math.max(12, gridWidth / 12);
         int maxSeparation = Math.max(minSeparation + 1, gridWidth / 3);
 
         for (int i = 0; i < candidateCount; i++) {
