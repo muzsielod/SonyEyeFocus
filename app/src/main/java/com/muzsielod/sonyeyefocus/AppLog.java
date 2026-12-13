@@ -35,7 +35,7 @@ final class AppLog {
     private static final String FILE_PREFIX = "log";
     private static final String FILE_SUFFIX = ".txt";
     // One sequential filename is reserved per launcher entry. The file is created
-    // and synced immediately when automatic startup logging begins.
+    // and synced only after the user explicitly starts diagnostic logging.
     private static volatile String activeFileName;
     private static boolean activeFileNameResolved;
     private static final int MAX_PENDING_ENTRIES = 128;
@@ -91,7 +91,7 @@ final class AppLog {
         }
     }
 
-    /** Starts automatic logging into this launch's sequential file; prior logs are preserved. */
+    /** Starts opt-in logging into this launch's sequential file; prior logs are preserved. */
     static boolean startSession(Context context) {
         final Context app = applicationContext(context);
         if (app == null) return false;
@@ -111,7 +111,7 @@ final class AppLog {
         PerformanceMonitor.reset();
         installCrashHandler(app);
         boolean headerWritten = writeSessionHeader(app);
-        writeEvent(app, "Logging session started automatically at application launch; detailed diagnostics enabled");
+        writeEvent(app, "Logging session started manually by user; detailed diagnostics enabled");
         if (!headerWritten) {
             Log.e(TAG, "Could not create the initial diagnostic log in shared or private storage");
         }
@@ -291,11 +291,11 @@ final class AppLog {
         header.append("External storage: state=").append(Environment.getExternalStorageState())
                 .append(", root=").append(Environment.getExternalStorageDirectory())
                 .append(", log=").append(expectedExternalPath()).append('\n');
-        header.append("Writer: created automatically during main application launch\n");
-        header.append("Logging mode: automatic from app launch until the app exits or logging is explicitly stopped\n");
+        header.append("Writer: created after the user starts diagnostic logging\n");
+        header.append("Logging mode: opt-in; active only after the user starts logging and until it is stopped or the app exits\n");
         header.append("============================================================");
-        // Create the file immediately and sync the launch header before returning to
-        // the UI. Do not rely on the delayed background queue for first-file creation.
+        // Create the file immediately and sync the session header when the user
+        // starts logging. Do not rely on a delayed queue for first-file creation.
         return appendBatch(context, formatEntry(header.toString()), true);
     }
 
