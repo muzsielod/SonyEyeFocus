@@ -6,6 +6,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Point;
+import android.graphics.Rect;
 import android.graphics.ImageFormat;
 import android.hardware.Camera;
 import android.os.Bundle;
@@ -338,6 +339,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private byte[] previewJpegBuffer = new byte[256 * 1024];
     private final int[] sharpnessPixelBuffer = new int[36 * 36];
     private final PetEyeDetector petEyeDetector = new PetEyeDetector();
+    private DogFaceDetector dogFaceDetector;
     private int previewSequenceEmptyFrames;
     private int previewSequenceErrors;
     private boolean cameraReleasePending;
@@ -354,13 +356,25 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private long lastPetCandidateAt;
     private Point petLockedLeft;
     private Point petLockedRight;
+    private Rect petFaceCandidateRect;
+    private int petFaceCandidateFrames;
+    private long lastPetFaceCandidateAt;
+    private Rect petLockedFaceRect;
+    private long lastPetFaceAt;
+    private long lastPetEyePairAt;
+    private long lastPetFaceLogAt;
+    private long lastPetDetectorErrorAt;
+    private boolean petFaceFallbackActive;
     private long lastPetStatusAt;
     private long lastPetPairLogAt;
     private long petStatsWindowStartedAt;
     private int petStatsFrames;
+    private int petStatsFaces;
     private int petStatsPairs;
     private static final int PET_INITIAL_CONFIRM_FRAMES = 4;
     private static final int PET_SWITCH_CONFIRM_FRAMES = 6;
+    private static final int PET_FACE_INITIAL_CONFIRM_FRAMES = 3;
+    private static final int PET_FACE_SWITCH_CONFIRM_FRAMES = 5;
     private static final int PET_LOCK_MATCH_DISTANCE = 220;
     private int lastTrackedFaceId = -1;
     private long lastTrackedFaceAt;
@@ -614,13 +628,24 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         sensitivity = EyeFocusSettings.sensitivity(this);
         detectionMode = EyeFocusSettings.detectionMode(this);
         eyeLossHoldSeconds = EyeFocusSettings.eyeLossHoldSeconds(this);
+        if (detectionMode == EyeFocusSettings.DETECT_PET) {
+            try {
+                dogFaceDetector = new DogFaceDetector(getAssets());
+                if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this,
+                        "PET dog-face cascade loaded; face-first tracking enabled");
+            } catch (Throwable error) {
+                dogFaceDetector = null;
+                if (AppLog.isLoggingEnabled()) AppLog.writeException(this,
+                        "Could not load PET dog-face cascade", error);
+            }
+        }
         subjectLockEnabled = EyeFocusSettings.subjectLock(this);
         lockedSubjectFaceId = -1;
         lockedSubjectLastSeenAt = 0L;
         if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this,
                 detectionMode == EyeFocusSettings.DETECT_HUMAN
                         ? "Detection mode: HUMAN (Sony CameraEx FaceInfo eye landmarks)"
-                        : "Detection mode: PET (isolated local paired-eye analysis on Sony JPEG preview)");
+                        : "Detection mode: PET (dog-face cascade with optional eye refinement on Sony JPEG preview)");
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
@@ -809,7 +834,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             } else {
                 try { cameraEx.setFaceDetectionListener(null); } catch (Throwable ignored) {}
                 if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this,
-                        "PET mode selected: Sony human FaceInfo detection is bypassed");
+                        "PET mode selected: dedicated dog-face cascade is used; Sony human FaceInfo is bypassed");
             }
             // Apply this last: face-detection setup also writes Camera.Parameters.
             applyMinimumShutterSpeed();
@@ -1164,7 +1189,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 startSonyPreviewReader();
             }
             updateStatus(detectionMode == EyeFocusSettings.DETECT_PET
-                    ? "PET mode - searching for a stable pair of eyes"
+                    ? "PET mode - detecting dog face; eye detail when available"
                     : (halfPressMagnificationEnabled
                         ? "Live view - full frame; half-press to magnify"
                         : "Live view - automatic eye magnification waiting for an eye"));
@@ -1459,26 +1484,42 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         long now = SystemClock.uptimeMillis();
         if (AppLog.isLoggingEnabled()) PerformanceMonitor.recordSonyPreviewFrame(now);
         if (detectionMode == EyeFocusSettings.DETECT_PET) {
-            final PetEyeDetector.EyePair pair = petEyeDetector.findEyePair(bitmap);
+            DogFaceDetector.FaceRegion detectedFace = null;
+            try {
+                if (dogFaceDetector != null) detectedFace = dogFaceDetector.findFace(bitmap);
+            } catch (Throwable error) {
+                if (AppLog.isLoggingEnabled() && now - lastPetDetectorErrorAt > 3000L) {
+                    lastPetDetectorErrorAt = now;
+                    AppLog.writeException(this, "PET dog-face detection failed for preview frame", error);
+                }
+            }
+            final DogFaceDetector.FaceRegion face = detectedFace;
+            final PetEyeDetector.EyePair pair = face == null
+                    ? null : petEyeDetector.findEyePair(bitmap, face);
             final long detectedAt = now;
             petStatsFrames++;
+            if (face != null) petStatsFaces++;
             if (pair != null) petStatsPairs++;
             if (petStatsWindowStartedAt == 0L) petStatsWindowStartedAt = detectedAt;
             if (detectedAt - petStatsWindowStartedAt >= 5000L) {
                 final int frames = petStatsFrames;
+                final int faces = petStatsFaces;
                 final int pairs = petStatsPairs;
                 petStatsFrames = 0;
+                petStatsFaces = 0;
                 petStatsPairs = 0;
                 petStatsWindowStartedAt = detectedAt;
                 if (AppLog.isLoggingEnabled()) {
-                    int percent = frames > 0 ? (pairs * 100) / frames : 0;
+                    int facePercent = frames > 0 ? (faces * 100) / frames : 0;
+                    int pairPercent = frames > 0 ? (pairs * 100) / frames : 0;
                     AppLog.writeEvent(this, "PET detector statistics: previewFrames=" + frames
-                            + " pairedCandidates=" + pairs + " candidateRate=" + percent + "%");
+                            + " dogFaceFrames=" + faces + " faceRate=" + facePercent + "%"
+                            + " eyePairsInsideFace=" + pairs + " eyePairRate=" + pairPercent + "%");
                 }
             }
             handler.post(new Runnable() {
                 public void run() {
-                    applyPetEyePair(pair, detectedAt);
+                    applyPetDetection(face, pair, detectedAt);
                 }
             });
         }
@@ -1514,6 +1555,167 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 }
             });
         }
+    }
+
+    private void applyPetDetection(DogFaceDetector.FaceRegion face,
+                                   PetEyeDetector.EyePair pair, long detectedAt) {
+        if (detectionMode != EyeFocusSettings.DETECT_PET || !resumed
+                || cameraMenuOpen || cameraEx == null || capturing || shutterSequenceActive) return;
+
+        if (face != null) {
+            updatePetFaceLock(face, detectedAt);
+        } else if (petFaceCandidateRect != null
+                && detectedAt - lastPetFaceCandidateAt > 700L) {
+            resetPetFaceCandidate();
+        }
+
+        if (pair != null) {
+            lastPetEyePairAt = detectedAt;
+            applyPetEyePair(pair, detectedAt);
+        } else if (petCandidateLeft != null && detectedAt - lastPetCandidateAt > 700L) {
+            resetPetCandidate();
+        }
+
+        boolean eyePairFresh = petLockedLeft != null && petLockedRight != null
+                && lastPetEyePairAt > 0L && detectedAt - lastPetEyePairAt <= 700L;
+        if (eyePairFresh) return;
+
+        if (petLockedLeft != null || petLockedRight != null) {
+            clearPetEyeTargetsForFaceFallback();
+        }
+        if (petLockedFaceRect != null && lastPetFaceAt > 0L
+                && detectedAt - lastPetFaceAt <= FACE_CENTER_TARGET_MAX_AGE_MS) {
+            applyPetFaceFallback(detectedAt);
+        }
+    }
+
+    private void updatePetFaceLock(DogFaceDetector.FaceRegion face, long detectedAt) {
+        Rect next = face.bounds;
+        if (petLockedFaceRect != null && lastPetFaceAt > 0L
+                && detectedAt - lastPetFaceAt <= FACE_CENTER_TARGET_MAX_AGE_MS
+                && petFaceRectMatches(petLockedFaceRect, next)) {
+            petLockedFaceRect = blendPetFaceRect(petLockedFaceRect, next, 0.30f);
+            lastPetFaceAt = detectedAt;
+            resetPetFaceCandidate();
+            return;
+        }
+
+        if (petLockedFaceRect != null && lastPetFaceAt > 0L
+                && detectedAt - lastPetFaceAt > FACE_CENTER_TARGET_MAX_AGE_MS) {
+            petLockedFaceRect = null;
+            lastPetFaceAt = 0L;
+        }
+
+        boolean continuous = petFaceCandidateRect != null
+                && detectedAt - lastPetFaceCandidateAt <= 700L
+                && petFaceRectMatches(petFaceCandidateRect, next);
+        if (!continuous) {
+            petFaceCandidateRect = new Rect(next);
+            petFaceCandidateFrames = 1;
+        } else {
+            petFaceCandidateRect = blendPetFaceRect(petFaceCandidateRect, next, 0.38f);
+            petFaceCandidateFrames = Math.min(PET_FACE_SWITCH_CONFIRM_FRAMES,
+                    petFaceCandidateFrames + 1);
+        }
+        lastPetFaceCandidateAt = detectedAt;
+
+        int requiredFrames = petLockedFaceRect == null
+                ? PET_FACE_INITIAL_CONFIRM_FRAMES : PET_FACE_SWITCH_CONFIRM_FRAMES;
+        if (petFaceCandidateFrames < requiredFrames) {
+            if (detectedAt - lastPetStatusAt > 900L) {
+                lastPetStatusAt = detectedAt;
+                updateStatus("PET mode - confirming dog face "
+                        + petFaceCandidateFrames + "/" + requiredFrames);
+            }
+            return;
+        }
+
+        boolean switched = petLockedFaceRect != null;
+        petLockedFaceRect = new Rect(petFaceCandidateRect);
+        lastPetFaceAt = detectedAt;
+        resetPetFaceCandidate();
+        if (switched) {
+            if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this,
+                    "PET face region switched after stable challenger frames");
+        } else if (AppLog.isLoggingEnabled()) {
+            AppLog.writeEvent(this, "PET face region locked: rect=" + petLockedFaceRect
+                    + " cascadeNeighbors=" + face.neighborCount);
+        }
+    }
+
+    private boolean petFaceRectMatches(Rect oldRect, Rect nextRect) {
+        if (oldRect == null || nextRect == null) return false;
+        int oldWidth = Math.max(1, oldRect.width());
+        int oldHeight = Math.max(1, oldRect.height());
+        int newWidth = Math.max(1, nextRect.width());
+        int newHeight = Math.max(1, nextRect.height());
+        int dx = oldRect.centerX() - nextRect.centerX();
+        int dy = oldRect.centerY() - nextRect.centerY();
+        int tolerance = Math.max(28, Math.max(oldWidth, oldHeight) / 2);
+        if (dx * dx + dy * dy > tolerance * tolerance) return false;
+        double widthRatio = Math.min(oldWidth, newWidth) / (double) Math.max(oldWidth, newWidth);
+        double heightRatio = Math.min(oldHeight, newHeight) / (double) Math.max(oldHeight, newHeight);
+        return widthRatio >= 0.45 && heightRatio >= 0.45;
+    }
+
+    private Rect blendPetFaceRect(Rect previous, Rect current, float amount) {
+        return new Rect(
+                Math.round(previous.left * (1.0f - amount) + current.left * amount),
+                Math.round(previous.top * (1.0f - amount) + current.top * amount),
+                Math.round(previous.right * (1.0f - amount) + current.right * amount),
+                Math.round(previous.bottom * (1.0f - amount) + current.bottom * amount));
+    }
+
+    private void applyPetFaceFallback(long detectedAt) {
+        if (petLockedFaceRect == null) return;
+        if (!petFaceFallbackActive) smoothedMagnificationEye = null;
+        petFaceFallbackActive = true;
+        currentEye = null;
+        currentFaceCenter = new Point(
+                (int) Math.round(petLockedFaceRect.centerX() * 2000.0
+                        / Math.max(1.0, petFaceImageWidth) - 1000.0),
+                (int) Math.round(petLockedFaceRect.centerY() * 2000.0
+                        / Math.max(1.0, petFaceImageHeight) - 1000.0));
+        currentFaceCenter.x = EyeFocusSettings.clamp(currentFaceCenter.x, -1000, 1000);
+        currentFaceCenter.y = EyeFocusSettings.clamp(currentFaceCenter.y, -1000, 1000);
+        lastTrackedFaceAt = detectedAt;
+        lastEyeSeenAt = detectedAt;
+        if (!halfPressMagnificationEnabled || halfShutterHeld) {
+            updateEyeMagnification(currentFaceCenter);
+        }
+        updateEyeOverlay();
+        if (detectedAt - lastPetStatusAt > 900L) {
+            lastPetStatusAt = detectedAt;
+            updateStatus("PET face detected - using face centre");
+        }
+        if (AppLog.isLoggingEnabled() && detectedAt - lastPetFaceLogAt > 2000L) {
+            lastPetFaceLogAt = detectedAt;
+            AppLog.writeEvent(this, "PET face-centre fallback active: rect=" + petLockedFaceRect
+                    + " target=" + currentFaceCenter);
+        }
+    }
+
+    private void clearPetEyeTargetsForFaceFallback() {
+        petLockedLeft = null;
+        petLockedRight = null;
+        resetPetCandidate();
+        currentEye = null;
+        leftEyePoint = null;
+        rightEyePoint = null;
+        leftEyeForSharpness = null;
+        rightEyeForSharpness = null;
+        leftEyeFilter.reset();
+        rightEyeFilter.reset();
+        leftSharpness.reset();
+        rightSharpness.reset();
+        smoothedMagnificationEye = null;
+        updateEyeOverlay();
+    }
+
+    private void resetPetFaceCandidate() {
+        petFaceCandidateRect = null;
+        petFaceCandidateFrames = 0;
+        lastPetFaceCandidateAt = 0L;
     }
 
     private void applyPetEyePair(PetEyeDetector.EyePair pair, long detectedAt) {
@@ -1604,6 +1806,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         if (filteredLeft == null || filteredRight == null) return;
 
         currentFaceCenter = null;
+        petFaceFallbackActive = false;
         leftEyePoint = filteredLeft;
         rightEyePoint = filteredRight;
         leftEyeForSharpness = copyPoint(filteredLeft);
@@ -2341,8 +2544,13 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     private void resetEyeTrackingFilters() {
         resetPetCandidate();
+        resetPetFaceCandidate();
         petLockedLeft = null;
         petLockedRight = null;
+        petLockedFaceRect = null;
+        lastPetFaceAt = 0L;
+        lastPetEyePairAt = 0L;
+        petFaceFallbackActive = false;
         leftEyeFilter.reset();
         rightEyeFilter.reset();
         lastTrackedFaceId = -1;
