@@ -238,7 +238,7 @@ final class AppLog {
         try {
             File directory = context == null ? null : context.getFilesDir();
             if (directory == null) return false;
-            File active = new File(directory, "diagnostics-" + fileName);
+            File active = new File(directory, fileName);
             return active.exists() || previousSegmentFile(active).exists();
         } catch (Throwable ignored) {
             return false;
@@ -836,7 +836,7 @@ final class AppLog {
             File directory = context.getFilesDir();
             if (directory == null) return null;
             if (!directory.exists() && !directory.mkdirs() && !directory.exists()) return null;
-            return new File(directory, "diagnostics-" + currentFileName());
+            return new File(directory, currentFileName());
         } catch (Throwable ignored) {
             return null;
         }
