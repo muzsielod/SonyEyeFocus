@@ -323,19 +323,47 @@ final class AppLog {
         return "[Earlier diagnostic text hidden in this view.]\n" + text.substring(start);
     }
 
-    /** Exports the bounded current+previous log to a user-accessible SD-card folder. */
+    /** Exports a bounded current+previous log to one predictable file in the LOG folder. */
     static String exportLog(Context context) {
         String snapshot = readAll(context);
-        File base = getFile();
-        if (base == null) base = getPrivateFile(context);
-        if (base == null) return "EXPORT FAILED: no writable log directory";
-        File directory = new File(base.getParentFile(), "exports");
-        if (!directory.isDirectory() && !directory.mkdirs() && !directory.isDirectory()) {
-            return "EXPORT FAILED: cannot create " + directory.getAbsolutePath();
+        File sharedLog = getFile();
+        String sharedFailure = "EXPORT FAILED: shared LOG directory is unavailable";
+
+        if (sharedLog != null) {
+            String result = writeExportSnapshot(sharedLog.getParentFile(), snapshot);
+            if (!result.startsWith("EXPORT FAILED:")) return result;
+            sharedFailure = result;
         }
-        String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US)
-                .format(new Date());
-        File outputFile = new File(directory, "SonyEyeFocus-log-" + stamp + ".txt");
+
+        // Keep a useful copy even when the SD card is absent or not writable.
+        File privateLog = getPrivateFile(context);
+        if (privateLog != null) {
+            String fallback = writeExportSnapshot(privateLog.getParentFile(), snapshot);
+            if (!fallback.startsWith("EXPORT FAILED:")) {
+                return fallback + " (private app-storage fallback; not directly visible over USB)";
+            }
+            return sharedFailure + "; private fallback also failed: " + fallback;
+        }
+        return sharedFailure + "; private app-storage fallback is unavailable";
+    }
+
+    /**
+     * Writes / replaces SonyEyeFocusLog.txt. FileOutputStream(false) creates it when absent
+     * and truncates the previous export when present, avoiding timestamp/name/path issues.
+     */
+    private static String writeExportSnapshot(File directory, String snapshot) {
+        if (directory == null) return "EXPORT FAILED: destination directory is null";
+        if (!directory.isDirectory() && !directory.mkdirs() && !directory.isDirectory()) {
+            return "EXPORT FAILED: cannot create directory " + directory.getAbsolutePath();
+        }
+        if (!directory.isDirectory()) {
+            return "EXPORT FAILED: destination is not a directory: " + directory.getAbsolutePath();
+        }
+        if (!directory.canWrite()) {
+            return "EXPORT FAILED: destination is not writable: " + directory.getAbsolutePath();
+        }
+
+        File outputFile = new File(directory, "SonyEyeFocusLog.txt");
         FileOutputStream output = null;
         try {
             output = new FileOutputStream(outputFile, false);
@@ -344,7 +372,7 @@ final class AppLog {
             output.getFD().sync();
             return outputFile.getAbsolutePath();
         } catch (Exception error) {
-            return "EXPORT FAILED: " + error;
+            return "EXPORT FAILED: cannot write " + outputFile.getAbsolutePath() + ": " + error;
         } finally {
             if (output != null) try { output.close(); } catch (Exception ignored) {}
         }
