@@ -31,8 +31,8 @@ final class PetEyeDetector {
     private final int[] candidateCenter = new int[MAX_CANDIDATES];
     private int candidateCount;
 
-    EyePair findEyePair(Bitmap source) {
-        if (source == null || source.isRecycled()) return null;
+    EyePair findEyePair(Bitmap source, DogFaceDetector.FaceRegion face) {
+        if (source == null || source.isRecycled() || face == null) return null;
         final int width = source.getWidth();
         final int height = source.getHeight();
         if (width < 96 || height < 64) return null;
@@ -117,7 +117,14 @@ final class PetEyeDetector {
                         }
                     }
                 }
-                if (maximum) insertCandidate(x, y, score, centerLuma[index]);
+                if (maximum) {
+                    int pixelX = x * step + step / 2;
+                    int pixelY = y * step + step / 2;
+                    // Search for eye-like points only inside the upper dog-face ROI.
+                    if (face.containsEyeCandidate(pixelX, pixelY)) {
+                        insertCandidate(x, y, score, centerLuma[index]);
+                    }
+                }
             }
         }
 
@@ -127,8 +134,9 @@ final class PetEyeDetector {
         int bestRight = -1;
         // Reject very close pairs: these were a recurring source of false matches
         // in the first on-camera tests (small texture details / screen pixels).
-        int minSeparation = Math.max(12, gridWidth / 12);
-        int maxSeparation = Math.max(minSeparation + 1, gridWidth / 3);
+        int faceGridWidth = Math.max(1, face.bounds.width() / step);
+        int minSeparation = Math.max(4, faceGridWidth / 5);
+        int maxSeparation = Math.max(minSeparation + 1, (faceGridWidth * 3) / 4);
 
         for (int i = 0; i < candidateCount; i++) {
             for (int j = i + 1; j < candidateCount; j++) {
