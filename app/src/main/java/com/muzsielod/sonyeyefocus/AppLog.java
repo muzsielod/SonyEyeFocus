@@ -263,23 +263,25 @@ final class AppLog {
 
     static synchronized String readAll(Context context) {
         flushPending(context);
-        File file = getFile();
-        if (file == null || !file.exists()) file = getPrivateFile(context);
-        if (file == null || !file.exists()) return "No diagnostic log has been created yet.";
+        synchronized (FILE_LOCK) {
+            File file = getFile();
+            if (file == null || !file.exists()) file = getPrivateFile(context);
+            if (file == null || !file.exists()) return "No diagnostic log has been created yet.";
 
-        StringBuilder text = new StringBuilder();
-        File previous = new File(file.getParentFile(), "log.previous.txt");
-        if (previous.exists()) {
-            text.append("===== PREVIOUS LOG (recent portion) =====\n");
-            text.append(readFileTail(previous, MAX_LOG_READ_BYTES)).append('\n');
+            StringBuilder text = new StringBuilder();
+            File previous = new File(file.getParentFile(), "log.previous.txt");
+            if (previous.exists()) {
+                text.append("===== PREVIOUS LOG (recent portion) =====\n");
+                text.append(readFileTail(previous, MAX_LOG_READ_BYTES)).append('\n');
+            }
+            text.append("===== CURRENT LOG (recent portion) =====\n");
+            text.append(readFileTail(file, MAX_LOG_READ_BYTES));
+            if (droppedEntries > 0L) {
+                text.append("\nNOTE: ").append(droppedEntries)
+                        .append(" low-priority log entries were dropped because the queue was full.\n");
+            }
+            return text.toString();
         }
-        text.append("===== CURRENT LOG (recent portion) =====\n");
-        text.append(readFileTail(file, MAX_LOG_READ_BYTES));
-        if (droppedEntries > 0L) {
-            text.append("\nNOTE: ").append(droppedEntries)
-                    .append(" low-priority log entries were dropped because the queue was full.\n");
-        }
-        return text.toString();
     }
 
     private static String readFileTail(File file, int maxBytes) {
