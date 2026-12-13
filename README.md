@@ -34,6 +34,7 @@ Compatibility with other camera models or firmware versions is not guaranteed.
 
 - When Android delivers the physical S1 half-press key events, those press/release events are authoritative. ScalarInput key-status polling is used only as a fallback when no Android S1 event stream is available, avoiding stale or temporarily invalid poll states overriding a real half-press.
 - ScalarInput polling distinguishes an unavailable key status from a released key; an unavailable status is not interpreted as a release.
+- Native magnification levels and ratios are queried once per camera session and cached, keeping repeated face-tracking updates off the camera capability-query path.
 
 The **MAGNIFICATION MODE** setting offers two behaviours:
 
@@ -52,6 +53,7 @@ Magnification is performed by the camera's native preview-magnification API. The
 - Uses a gradient-energy (Tenengrad-style) measurement over a small region around the eye.
 - Uses the Android camera preview callback when supported and a Sony `CameraSequence` JPEG-preview path as a fallback when the Android callback does not deliver frames.
 - The Sony preview worker reuses its compressed-frame buffer and a small eye-region pixel buffer to reduce per-frame allocation and JNI pixel-read overhead.
+- If Android recreates the preview surface while CameraEx remains open, EyeFocus restarts the preview after the previous asynchronous preview-reader shutdown completes.
 - Displays separate left- and right-eye sharpness scores in the Live View status area.
 - Colour-codes the eye markers: green indicates the current sharpness estimate has reached the app's threshold; amber indicates tracking / not currently classified as sharp; purple marks the secondary eye.
 
