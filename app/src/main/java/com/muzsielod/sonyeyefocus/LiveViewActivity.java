@@ -515,8 +515,10 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
         public void onInfoUpdated(boolean enabled, Pair coords, CameraEx source) {
             if (source != cameraEx) return;
-            AppLog.write(LiveViewActivity.this,
-                    "Native preview magnification info enabled=" + enabled + " coords=" + coords);
+            if (AppLog.isVerboseLoggingEnabled()) {
+                AppLog.write(LiveViewActivity.this,
+                        "Native preview magnification info enabled=" + enabled + " coords=" + coords);
+            }
         }
     };
 
@@ -1511,7 +1513,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 || lastEyeX == Integer.MIN_VALUE || lastEyeY == Integer.MIN_VALUE) {
             lastEyeX = eye.x;
             lastEyeY = eye.y;
-            if (now - lastEyeLogAt > 1500L) {
+            if (AppLog.isVerboseLoggingEnabled() && now - lastEyeLogAt > 1500L) {
                 lastEyeLogAt = now;
                 String pose = best.faceAngle == null ? "unknown"
                         : "angle=" + best.faceAngle.angle + ",yaw=" + best.faceAngle.yaw;
@@ -2190,13 +2192,15 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     selected = Integer.valueOf(level);
                 }
             } catch (Throwable error) {
-                AppLog.writeEvent(this, "Could not read native magnification ratio for level "
+                AppLog.writeWarning(this, "Could not read native magnification ratio for level "
                         + level + ": " + error);
             }
         }
         if (magnificationChoice == EyeFocusSettings.MAG_MAX) {
-            AppLog.write(this, "MAX magnification selected: nativeLevel="
-                    + maximumLevel + " ratio=" + maximumRatio);
+            if (AppLog.isVerboseLoggingEnabled()) {
+                AppLog.write(this, "MAX magnification selected: nativeLevel="
+                        + maximumLevel + " ratio=" + maximumRatio);
+            }
             return maximumLevel;
         }
         return selected;
