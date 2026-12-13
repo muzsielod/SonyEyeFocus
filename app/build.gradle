@@ -8,8 +8,8 @@ android {
         applicationId "com.muzsielod.sonyeyefocus"
         minSdkVersion 10
         targetSdkVersion 10
-        versionCode 39
-        versionName "0.9.28-s2-event-priority"
+        versionCode 40
+        versionName "0.9.29-photo-preview-fallback"
     }
 
     compileOptions {
