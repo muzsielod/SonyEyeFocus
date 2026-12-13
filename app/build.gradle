@@ -8,8 +8,8 @@ android {
         applicationId "com.muzsielod.sonyeyefocus"
         minSdkVersion 10
         targetSdkVersion 10
-        versionCode 41
-        versionName "0.9.30-eye-loss-zoom-retry"
+        versionCode 42
+        versionName "0.9.31-face-center-fallback"
     }
 
     compileOptions {
