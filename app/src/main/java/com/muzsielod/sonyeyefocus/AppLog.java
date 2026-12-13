@@ -37,6 +37,7 @@ final class AppLog {
     private static final int MAX_LOG_READ_BYTES = 256 * 1024;
     private static final int MAX_BATCH_CHARS = 200 * 1024;
     private static final long FLUSH_TIMEOUT_MS = 4000L;
+    private static final long LOG_BATCH_DELAY_MS = 650L;
 
     private static final Object QUEUE_LOCK = new Object();
     private static final Object FILE_LOCK = new Object();
@@ -50,6 +51,7 @@ final class AppLog {
     private static HandlerThread writerThread;
     private static Handler writerHandler;
     private static volatile boolean externalStorageWriteFailed;
+    private static volatile boolean verboseLogging;
 
     private AppLog() {}
 
@@ -59,6 +61,7 @@ final class AppLog {
         Context app = applicationContext(context);
         synchronized (QUEUE_LOCK) {
             appContext = app;
+            verboseLogging = EyeFocusSettings.verboseLogging(app);
             ensureWriterLocked(app);
         }
         writeSessionHeader(app);
@@ -81,7 +84,7 @@ final class AppLog {
             }
         });
         crashHandlerInstalled = true;
-        write(app, "Crash handler installed; log target=" + expectedExternalPath());
+        writeEvent(app, "Crash handler installed; log target=" + expectedExternalPath());
     }
 
     private static void writeSessionHeader(Context context) {
@@ -113,8 +116,10 @@ final class AppLog {
                 .append(", root=").append(Environment.getExternalStorageDirectory())
                 .append(", log=").append(expectedExternalPath()).append('\n');
         header.append("Writer: dedicated background thread; diagnostics screen not required\n");
+        header.append("Verbose logging: ").append(verboseLogging ? "ON" : "OFF")
+                .append(" (errors and important events are always retained)\n");
         header.append("============================================================");
-        write(context, header.toString());
+        writeEvent(context, header.toString());
     }
 
     private static String readableTime(long millis) {
@@ -126,10 +131,36 @@ final class AppLog {
         }
     }
 
-    /** Normal log entries are queued; this method never opens or writes a file. */
+    /**
+     * Routine diagnostic details are opt-in. The default profile deliberately
+     * avoids string/file/logcat work for high-frequency tracking telemetry.
+     */
     static void write(Context context, String message) {
+        if (verboseLogging) enqueue(context, message, false);
+    }
+
+    /** Important lifecycle/capture milestones are always retained, even in quiet mode. */
+    static void writeEvent(Context context, String message) {
+        enqueue(context, message, false);
+    }
+
+    /** Warnings are always retained and queued for prompt background persistence. */
+    static void writeWarning(Context context, String message) {
+        enqueue(context, "WARNING: " + (message == null ? "null" : message), true);
+    }
+
+    static boolean isVerboseLoggingEnabled() {
+        return verboseLogging;
+    }
+
+    static void setVerboseLogging(Context context, boolean enabled) {
+        EyeFocusSettings.setVerboseLogging(context, enabled);
+        verboseLogging = enabled;
+        writeEvent(context, "Verbose diagnostic logging " + (enabled ? "ENABLED" : "DISABLED"));
+    }
+
+    private static void enqueue(Context context, String message, boolean immediate) {
         String safeMessage = message == null ? "null" : message;
-        Log.i(TAG, safeMessage);
         synchronized (QUEUE_LOCK) {
             Context app = applicationContext(context);
             if (app != null) appContext = app;
@@ -139,7 +170,7 @@ final class AppLog {
                 droppedEntries++;
             }
             PENDING.add(formatEntry(safeMessage));
-            scheduleDrainLocked();
+            scheduleDrainLocked(immediate);
         }
     }
 
@@ -180,12 +211,23 @@ final class AppLog {
     }
 
     /** Must be called while QUEUE_LOCK is held. */
-    private static void scheduleDrainLocked() {
-        if (drainScheduled) return;
-        drainScheduled = true;
-        if (writerHandler != null && writerHandler.post(drainRunnable)) return;
+    private static void scheduleDrainLocked(boolean immediate) {
+        if (drainScheduled) {
+            if (!immediate) return;
+            if (writerHandler != null) writerHandler.removeCallbacks(drainRunnable);
+        } else {
+            drainScheduled = true;
+        }
+
+        if (writerHandler != null) {
+            boolean queued = immediate
+                    ? writerHandler.post(drainRunnable)
+                    : writerHandler.postDelayed(drainRunnable, LOG_BATCH_DELAY_MS);
+            if (queued) return;
+        }
 
         if (fallbackDrainRunning) return;
+        drainScheduled = false;
         fallbackDrainRunning = true;
         try {
             Thread fallback = new Thread(new Runnable() {
@@ -196,6 +238,7 @@ final class AppLog {
             fallback.setDaemon(true);
             fallback.setPriority(Thread.NORM_PRIORITY - 1);
             fallback.start();
+            drainScheduled = true;
         } catch (Throwable error) {
             fallbackDrainRunning = false;
             drainScheduled = false;
@@ -235,6 +278,7 @@ final class AppLog {
                 if (PENDING.isEmpty()) {
                     drainScheduled = false;
                     fallbackDrainRunning = false;
+                    QUEUE_LOCK.notifyAll();
                     return;
                 }
                 batch = new ArrayList<String>(PENDING);
