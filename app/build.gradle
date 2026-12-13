@@ -8,8 +8,8 @@ android {
         applicationId "com.muzsielod.sonyeyefocus"
         minSdkVersion 10
         targetSdkVersion 10
-        versionCode 42
-        versionName "0.9.31-face-center-fallback"
+        versionCode 43
+        versionName "0.9.32-readable-log-time"
     }
 
     compileOptions {
