@@ -6,7 +6,7 @@ import android.content.DialogInterface;
 import android.widget.Button;
 import android.widget.Toast;
 
-/** Shared confirmation dialog for stopping automatic diagnostics or restarting them after a manual stop. */
+/** Shared confirmation dialog for starting and stopping opt-in diagnostic logging. */
 final class LoggingSessionDialog {
     static final long LONG_PRESS_MS = 850L;
 
