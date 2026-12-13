@@ -110,9 +110,12 @@ final class AppLog {
         }
         PerformanceMonitor.reset();
         installCrashHandler(app);
-        writeSessionHeader(app);
+        boolean headerWritten = writeSessionHeader(app);
         writeEvent(app, "Logging session started automatically at application launch; detailed diagnostics enabled");
-        return true;
+        if (!headerWritten) {
+            Log.e(TAG, "Could not create the initial diagnostic log in shared or private storage");
+        }
+        return headerWritten;
     }
 
     /**
@@ -260,7 +263,7 @@ final class AppLog {
         return new File(activeFile.getParentFile(), previousName);
     }
 
-    private static void writeSessionHeader(Context context) {
+    private static boolean writeSessionHeader(Context context) {
         StringBuilder header = new StringBuilder();
         header.append("============================================================\n");
         header.append("SONY EYEFOCUS SESSION START\n");
@@ -293,7 +296,7 @@ final class AppLog {
         header.append("============================================================");
         // Create the file immediately and sync the launch header before returning to
         // the UI. Do not rely on the delayed background queue for first-file creation.
-        appendBatch(context, formatEntry(header.toString()), true);
+        return appendBatch(context, formatEntry(header.toString()), true);
     }
 
     private static String readableTime() {
@@ -578,24 +581,23 @@ final class AppLog {
         }
     }
 
-    private static void appendBatch(Context context, String contents, boolean sync) {
-        if (contents == null || contents.length() == 0) return;
+    private static boolean appendBatch(Context context, String contents, boolean sync) {
+        if (contents == null || contents.length() == 0) return true;
         String boundedContents = boundBatch(contents);
         byte[] bytes;
         try {
             bytes = boundedContents.getBytes("UTF-8");
         } catch (Exception error) {
             Log.e(TAG, "Cannot encode diagnostic log batch", error);
-            return;
+            return false;
         }
 
         synchronized (FILE_LOCK) {
             File file = getExternalFile();
             if (file == null) {
                 externalStorageWriteFailed = true;
-                writePrivateFallback(context, "SHARED LOG DIRECTORY UNAVAILABLE:\n"
+                return writePrivateFallback(context, "SHARED LOG DIRECTORY UNAVAILABLE:\n"
                         + boundedContents, sync);
-                return;
             }
 
             rotateIfNeeded(file, bytes.length);
@@ -606,10 +608,11 @@ final class AppLog {
                 output.flush();
                 if (sync) output.getFD().sync();
                 externalStorageWriteFailed = false;
+                return true;
             } catch (Exception error) {
                 externalStorageWriteFailed = true;
                 Log.e(TAG, "Cannot append diagnostic log at " + file.getAbsolutePath(), error);
-                writePrivateFallback(context, "EXTERNAL LOG WRITE FAILED: " + error
+                return writePrivateFallback(context, "EXTERNAL LOG WRITE FAILED: " + error
                         + "\nStorage state: " + Environment.getExternalStorageState()
                         + "\nOriginal entries:\n" + boundedContents, sync);
             } finally {
@@ -643,9 +646,9 @@ final class AppLog {
         }
     }
 
-    private static void writePrivateFallback(Context context, String message, boolean sync) {
+    private static boolean writePrivateFallback(Context context, String message, boolean sync) {
         File file = getPrivateFile(context);
-        if (file == null) return;
+        if (file == null) return false;
         String boundedMessage = boundBatch(message);
         byte[] bytes;
         try {
@@ -654,7 +657,7 @@ final class AppLog {
             bytes = boundedMessage.getBytes("UTF-8");
         } catch (Exception error) {
             Log.e(TAG, "Cannot encode private diagnostic log batch", error);
-            return;
+            return false;
         }
         rotateIfNeeded(file, bytes.length);
         FileOutputStream output = null;
@@ -663,8 +666,10 @@ final class AppLog {
             output.write(bytes);
             output.flush();
             if (sync) output.getFD().sync();
+            return true;
         } catch (Exception error) {
             Log.e(TAG, "Private diagnostic fallback also failed", error);
+            return false;
         } finally {
             if (output != null) try { output.close(); } catch (Exception ignored) {}
         }
