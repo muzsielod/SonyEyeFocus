@@ -10,7 +10,7 @@ The target camera is the original ILCE-7 running firmware 3.20 in the Sony PlayM
 - **Target firmware:** 3.20
 - **Runtime:** Sony PlayMemories / Scalar Android environment
 - **Installation:** PMCA-RE
-- **Current app version:** 0.9.22 (version code 33)
+- **Current app version:** 0.9.23 (version code 34)
 
 Compatibility with other camera models or firmware versions is not guaranteed.
 
@@ -109,12 +109,14 @@ Pressing the camera's **MENU** key opens the camera menu. EyeFocus hides its ove
 - Displays a diagnostic camera preview and reports preview configuration, focus mode, supported face-detection modes, and native magnification levels.
 - The full shutter key (S2) runs a short native magnification test; DELETE returns to the main menu.
 - Records application events, camera/runtime capabilities, face and eye callbacks, preview availability, sharpness-state changes, magnification callbacks, exposure state, and exceptions.
-- Routine log messages are queued to a background writer to avoid synchronous file I/O on the camera/UI thread. Exception records are still written synchronously and synced to storage.
-- Writes the diagnostic log directly to **`/mnt/sdcard/LOG/log.txt`**. If shared storage cannot be used, the app falls back to its private app-storage log.
+- A process-wide logging subsystem starts from the Android Application class before the first Activity or camera preview opens; it does not depend on the diagnostics screen being open.
+- Routine log messages are placed in a bounded queue and written by a dedicated background thread, keeping file I/O off the camera/UI thread. If the HandlerThread cannot start, a dedicated fallback writer thread is used. Uncaught exceptions are flushed and synced before the previous Android crash handler is called.
+- The live log is written to **`/mnt/sdcard/SonyEye/log.txt`**. The first entry in each app process is a session header containing the app version, Android release/SDK, device manufacturer/model/product, process ID, storage state and project camera target. Each entry also includes its timestamp and originating thread.
+- If shared storage cannot be written, the logger switches to its private app-storage fallback and reports that path. The shared log is bounded and rotates to one previous file at about 1 MB.
 - The diagnostic screen includes last-session performance measurements: face callback rate, processed/coalesced updates, face-processing time, preview-frame rates, sharpness-calculation time, magnification callback latency, capture-to-preview recovery, and native direct-shutter burst/frame statistics.
 - Diagnostic face callbacks are coalesced to the newest pending result and the on-screen log is capped to a recent rolling window.
 - The shared diagnostic log rotates at about 1 MB, retaining one previous log plus the current log. Reads and exports include only a bounded recent tail from each file.
-- Press **ENTER** or tap **EXPORT LOG FILE (.TXT)** to create or replace **`/mnt/sdcard/LOG/SonyEyeFocusLog.txt`**. The filename is fixed (no camera-clock timestamp is used), and each export replaces the previous snapshot. Export runs off the UI thread. On the legacy Scalar runtime, export attempts the actual file write rather than trusting `File.canWrite()`, and reports the SD-card mount and directory state if the write fails. If shared storage is unavailable, the app reports the private app-storage fallback path.
+- Press **ENTER** or tap **EXPORT LOG FILE (.TXT)** to flush and sync the continuously updated **`/mnt/sdcard/SonyEye/log.txt`** file. This avoids copying the live log over itself; the button confirms the exact path or reports the private fallback. Export/flush runs off the UI thread.
 
 ## Main-menu settings
 
