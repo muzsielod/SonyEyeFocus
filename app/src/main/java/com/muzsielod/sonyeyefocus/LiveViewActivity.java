@@ -112,7 +112,12 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         private long lastAt;
 
         synchronized Point update(Point raw, long now, float baseAlpha) {
-            if (raw == null) return copy(raw);
+            if (raw == null) {
+                filtered = null;
+                pendingJump = null;
+                lastAt = 0L;
+                return null;
+            }
             if (filtered == null || lastAt == 0L) {
                 filtered = copy(raw);
                 pendingJump = null;
@@ -247,6 +252,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     // request. Preserve this uncertainty until an explicit stop or state callback.
     private boolean magnificationMayBeActive;
     private boolean magnificationRequestPending;
+    private int magnificationTimeoutRetries;
+    private volatile long magnificationRequestStartedAt;
     private Runnable magnificationRequestTimeout;
     private int magnificationRequestSequence;
     private int magnificationChoice;
@@ -344,6 +351,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private final SharpnessMeter rightSharpness = new SharpnessMeter();
     private long lastSharpnessSampleAt;
     private long lastSharpnessUiAt;
+    private static final long EYE_OVERLAY_STALE_MS = 600L;
     private int eyeLossHoldSeconds = 4;
     private String lastStatusMessage = "Opening Sony camera...";
 
@@ -358,6 +366,14 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         public void run() {
             if (!resumed) return;
             long now = SystemClock.uptimeMillis();
+            if (!shutterSequenceActive && lastEyeSeenAt > 0L
+                    && now - lastEyeSeenAt > EYE_OVERLAY_STALE_MS
+                    && (currentEye != null || leftEyePoint != null || rightEyePoint != null)) {
+                clearEyeOverlayTargets();
+                if (AppLog.isLoggingEnabled()) AppLog.writeEvent(LiveViewActivity.this,
+                        "Eye markers cleared after " + EYE_OVERLAY_STALE_MS
+                                + "ms without fresh eye coordinates; subject hold unchanged");
+            }
             if (!shutterSequenceActive && eyeLossHoldSeconds > 0 && lastEyeSeenAt > 0
                     && now - lastEyeSeenAt > eyeLossHoldSeconds * 1000L) {
                 if (magnified || magnificationRequestPending || magnificationMayBeActive) {
@@ -501,6 +517,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                         if (AppLog.isLoggingEnabled()) PerformanceMonitor.recordMagnificationCallback(SystemClock.uptimeMillis());
                     }
                     magnificationRequestPending = false;
+                    magnificationTimeoutRetries = 0;
+                    magnificationRequestStartedAt = 0L;
                     magnified = enabled;
                     magnificationMayBeActive = enabled;
                     magnificationFactor = enabled ? factor : 100;
@@ -1562,6 +1580,14 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         rightEyeForSharpness = copyPoint(filteredRight);
         Point eye = selectEye(best);
         if (eye == null) {
+            // A face can remain detected after its eye points disappear (blink,
+            // profile turn, partial occlusion). Never keep drawing the previous eye.
+            currentEye = null;
+            leftEyeForSharpness = null;
+            rightEyeForSharpness = null;
+            smoothedMagnificationEye = null;
+            leftSharpness.reset();
+            rightSharpness.reset();
             updateEyeOverlay();
             updateStatus("Face found, but eye coordinates are unavailable");
             if (now - lastEyeLogAt > 2000L) {
@@ -2037,6 +2063,20 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         }
     }
 
+    private void clearEyeOverlayTargets() {
+        currentEye = null;
+        leftEyePoint = null;
+        rightEyePoint = null;
+        leftEyeForSharpness = null;
+        rightEyeForSharpness = null;
+        leftEyeFilter.reset();
+        rightEyeFilter.reset();
+        leftSharpness.reset();
+        rightSharpness.reset();
+        smoothedMagnificationEye = null;
+        updateEyeOverlay();
+    }
+
     private void resetEyeTrackingFilters() {
         leftEyeFilter.reset();
         rightEyeFilter.reset();
@@ -2336,6 +2376,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private static final long MAGNIFICATION_CALLBACK_TIMEOUT_MS = 1000L;
+    private static final long MAGNIFICATION_RETRY_DELAY_MS = 120L;
+    private static final int MAX_MAGNIFICATION_TIMEOUT_RETRIES = 1;
 
     private void cancelMagnificationRequestTimeout() {
         magnificationRequestSequence++;
@@ -2360,13 +2402,36 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 magnificationEye = null;
                 lastMagnifierUpdateAt = 0L;
                 smoothedMagnificationEye = null;
+                boolean retryTriggerActive = resumed && previewStarted
+                        && (!halfPressMagnificationEnabled || halfShutterHeld)
+                        && !capturing && !shutterSequenceActive && !cameraMenuOpen;
+                final boolean retryScheduled = retryTriggerActive && currentEye != null
+                        && magnificationTimeoutRetries < MAX_MAGNIFICATION_TIMEOUT_RETRIES;
+                if (retryScheduled) {
+                    magnificationTimeoutRetries++;
+                    final int retrySequence = requestId;
+                    handler.postDelayed(new Runnable() {
+                        public void run() {
+                            if (retrySequence != magnificationRequestSequence
+                                    || magnificationRequestPending || magnified
+                                    || !resumed || !previewStarted
+                                    || (halfPressMagnificationEnabled && !halfShutterHeld)
+                                    || capturing || shutterSequenceActive || cameraMenuOpen
+                                    || currentEye == null) return;
+                            if (AppLog.isLoggingEnabled()) AppLog.writeEvent(LiveViewActivity.this,
+                                    "Reasserting native eye magnification after missing callback (one bounded retry)");
+                            updateEyeMagnification(copyPoint(currentEye));
+                        }
+                    }, MAGNIFICATION_RETRY_DELAY_MS);
+                }
                 if (AppLog.isLoggingEnabled()) AppLog.writeWarning(LiveViewActivity.this,
                         "Native magnification callback timed out after "
                         + MAGNIFICATION_CALLBACK_TIMEOUT_MS
-                        + "ms; pending state cleared for retry, possible camera zoom retained until explicit stop");
-                // Do not call stopPreviewMagnification here: the camera may have
-                // applied the request but lost only the callback. A fresh eye update
-                // can safely reassert the requested level/centre.
+                        + "ms; pending state cleared; bounded retry=" + retryScheduled
+                        + "; possible camera zoom retained until explicit stop");
+                // Do not stop on timeout: the camera may have applied the request
+                // but lost its callback. Reassert at most once while the trigger and
+                // a fresh eye coordinate are still available.
             }
         };
         handler.postDelayed(magnificationRequestTimeout,
@@ -2381,9 +2446,12 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         int nextX = EyeFocusSettings.clamp(x, -limit, limit);
         int nextY = EyeFocusSettings.clamp(y, -limit, limit);
         try {
+            long requestStartedAt = SystemClock.uptimeMillis();
+            magnificationRequestStartedAt = requestStartedAt;
             cameraEx.setPreviewMagnification(level, new Pair<Integer, Integer>(
                     Integer.valueOf(nextX), Integer.valueOf(nextY)));
-            if (AppLog.isLoggingEnabled()) PerformanceMonitor.recordMagnificationRequest(SystemClock.uptimeMillis());
+            long requestReturnedAt = SystemClock.uptimeMillis();
+            if (AppLog.isLoggingEnabled()) PerformanceMonitor.recordMagnificationRequest(requestReturnedAt);
             magnificationRequestPending = true;
             magnificationMayBeActive = true;
             scheduleMagnificationRequestTimeout();
@@ -2396,9 +2464,11 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             lastMagnifierUpdateAt = SystemClock.uptimeMillis();
             if (AppLog.isLoggingEnabled()) AppLog.write(this, (halfPressMagnificationEnabled ? "Half-press" : "Automatic")
                     + " eye magnification request level=" + level
-                    + " factor=" + factor + " center=(" + nextX + "," + nextY + ")");
+                    + " factor=" + factor + " center=(" + nextX + "," + nextY + ")"
+                    + " apiCallMs=" + (requestReturnedAt - requestStartedAt));
         } catch (Throwable error) {
             magnificationRequestPending = false;
+            magnificationRequestStartedAt = 0L;
             if (AppLog.isLoggingEnabled()) AppLog.writeException(this, "Native eye magnification request failed", error);
             updateStatus("Eye magnification failed - see diagnostics");
         }
@@ -2409,6 +2479,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         magnified = false;
         magnificationMayBeActive = false;
         magnificationRequestPending = false;
+        magnificationTimeoutRetries = 0;
+        magnificationRequestStartedAt = 0L;
         magnificationFactor = 100;
         selectedMagnificationLevel = -1;
         magnifierX = 0;
@@ -2441,6 +2513,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         if (halfShutterHeld == pressed) return;
         halfShutterHeld = pressed;
         if (pressed) {
+            magnificationTimeoutRetries = 0;
             smoothedMagnificationEye = null;
             if (AppLog.isLoggingEnabled()) AppLog.write(this, "Half-shutter press detected via " + source
                     + "; mode=" + (halfPressMagnificationEnabled ? "half-press-only" : "automatic"));
