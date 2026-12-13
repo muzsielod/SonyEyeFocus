@@ -14,6 +14,7 @@ import android.view.WindowManager;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import com.sony.scalar.sysutil.ScalarInput;
 
@@ -42,6 +43,10 @@ public final class MainActivity extends Activity {
     public void onCreate(Bundle state) {
         super.onCreate(state);
         AppLog.beginApplicationRun(this);
+        if (!AppLog.isLoggingEnabled() && AppLog.startSession(this)) {
+            Toast.makeText(this, "Diagnostic log created: " + AppLog.filePath(this),
+                    Toast.LENGTH_LONG).show();
+        }
         if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this, "MainActivity created");
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         getWindow().setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN,
