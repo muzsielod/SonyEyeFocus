@@ -38,8 +38,9 @@ final class PerformanceMonitor {
     private static long nativeDirectBurstMaxMs;
     private static long pendingNativeDirectStartedAt;
     private static long pendingNativeDirectFrames;
-    private static long nativeDirectFrameFirstAt;
-    private static long nativeDirectFrameLastAt;
+    private static long nativeDirectFrameIntervals;
+    private static long nativeDirectFrameIntervalTotalMs;
+    private static long pendingNativeDirectLastFrameAt;
 
     private PerformanceMonitor() {}
 
@@ -59,7 +60,8 @@ final class PerformanceMonitor {
         nativeDirectBursts = nativeDirectFrames = 0L;
         nativeDirectBurstTotalMs = nativeDirectBurstMaxMs = 0L;
         pendingNativeDirectStartedAt = pendingNativeDirectFrames = 0L;
-        nativeDirectFrameFirstAt = nativeDirectFrameLastAt = 0L;
+        nativeDirectFrameIntervals = nativeDirectFrameIntervalTotalMs = 0L;
+        pendingNativeDirectLastFrameAt = 0L;
     }
 
     static synchronized void recordFaceCallback(long now) {
@@ -132,8 +134,11 @@ final class PerformanceMonitor {
 
     static synchronized void recordNativeDirectShutterFrame(long now) {
         nativeDirectFrames++;
-        if (nativeDirectFrameFirstAt == 0L) nativeDirectFrameFirstAt = now;
-        nativeDirectFrameLastAt = now;
+        if (pendingNativeDirectLastFrameAt > 0L) {
+            nativeDirectFrameIntervalTotalMs += Math.max(0L, now - pendingNativeDirectLastFrameAt);
+            nativeDirectFrameIntervals++;
+        }
+        pendingNativeDirectLastFrameAt = now;
         pendingNativeDirectFrames++;
     }
 
@@ -144,6 +149,7 @@ final class PerformanceMonitor {
         nativeDirectBurstMaxMs = Math.max(nativeDirectBurstMaxMs, duration);
         pendingNativeDirectStartedAt = 0L;
         pendingNativeDirectFrames = 0L;
+        pendingNativeDirectLastFrameAt = 0L;
     }
 
     static synchronized String summary() {
@@ -176,9 +182,9 @@ final class PerformanceMonitor {
                 .append(" bursts, ").append(nativeDirectFrames).append(" frames; duration avg/max ")
                 .append(avg(nativeDirectBurstTotalMs,
                         nativeDirectBursts - (pendingNativeDirectStartedAt > 0L ? 1L : 0L)))
-                .append("/").append(nativeDirectBurstMaxMs).append(" ms; frame rate ")
-                .append(rate(nativeDirectFrames, nativeDirectFrameFirstAt,
-                        nativeDirectFrameLastAt)).append("/s");
+                .append("/").append(nativeDirectBurstMaxMs).append(" ms; average frame interval ")
+                .append(avg(nativeDirectFrameIntervalTotalMs, nativeDirectFrameIntervals))
+                .append(" ms");
         if (pendingNativeDirectStartedAt > 0L) text.append(" (burst active, ")
                 .append(pendingNativeDirectFrames).append(" frames)");
         return text.toString();
