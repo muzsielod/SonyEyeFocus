@@ -43,9 +43,14 @@ public final class MainActivity extends Activity {
     public void onCreate(Bundle state) {
         super.onCreate(state);
         AppLog.beginApplicationRun(this);
-        if (!AppLog.isLoggingEnabled() && AppLog.startSession(this)) {
-            Toast.makeText(this, "Diagnostic log created: " + AppLog.filePath(this),
-                    Toast.LENGTH_LONG).show();
+        if (!AppLog.isLoggingEnabled()) {
+            if (AppLog.startSession(this)) {
+                Toast.makeText(this, "Diagnostic log created: " + AppLog.filePath(this),
+                        Toast.LENGTH_LONG).show();
+            } else {
+                Toast.makeText(this, "Could not create diagnostic log. Check storage.",
+                        Toast.LENGTH_LONG).show();
+            }
         }
         if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this, "MainActivity created");
         requestWindowFeature(Window.FEATURE_NO_TITLE);
