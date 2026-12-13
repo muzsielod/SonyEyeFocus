@@ -41,6 +41,7 @@ public final class MainActivity extends Activity {
     @Override
     public void onCreate(Bundle state) {
         super.onCreate(state);
+        AppLog.beginApplicationRun(this);
         if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this, "MainActivity created");
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         getWindow().setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN,
