@@ -8,8 +8,8 @@ android {
         applicationId "com.muzsielod.sonyeyefocus"
         minSdkVersion 10
         targetSdkVersion 10
-        versionCode 32
-        versionName "0.9.21-camera-diagnostics-optimization"
+        versionCode 33
+        versionName "0.9.22-log-export-storage-diagnostics"
     }
 
     compileOptions {
