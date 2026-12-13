@@ -215,13 +215,17 @@ final class AppLog {
     private static boolean runFileExists(Context context, String fileName) {
         try {
             File root = Environment.getExternalStorageDirectory();
-            if (root != null
-                    && new File(new File(root, DIRECTORY), fileName).exists()) return true;
+            if (root != null) {
+                File directory = new File(root, DIRECTORY);
+                File active = new File(directory, fileName);
+                if (active.exists() || previousSegmentFile(active).exists()) return true;
+            }
         } catch (Throwable ignored) {}
         try {
             File directory = context == null ? null : context.getFilesDir();
-            return directory != null
-                    && new File(directory, "diagnostics-" + fileName).exists();
+            if (directory == null) return false;
+            File active = new File(directory, "diagnostics-" + fileName);
+            return active.exists() || previousSegmentFile(active).exists();
         } catch (Throwable ignored) {
             return false;
         }
@@ -617,7 +621,7 @@ final class AppLog {
                 + contents.substring(start);
     }
 
-    /** Retains at most one previous log plus the active log, each around 1 MB. */
+    /** Retains at most one previous segment for this run plus its active log, each around 1 MB. */
     private static void rotateIfNeeded(File file, int incomingBytes) {
         if (file == null || !file.exists()
                 || file.length() + (long) incomingBytes <= MAX_LOG_FILE_BYTES) return;
