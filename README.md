@@ -10,7 +10,7 @@ The target camera is the original ILCE-7 running firmware 3.20 in the Sony PlayM
 - **Target firmware:** 3.20
 - **Runtime:** Sony PlayMemories / Scalar Android environment
 - **Installation:** PMCA-RE
-- **Current app version:** 0.9.27 (version code 38)
+- **Current app version:** 0.9.28 (version code 39)
 
 Compatibility with other camera models or firmware versions is not guaranteed.
 
@@ -89,6 +89,7 @@ This is **not** the newer ISO Auto Min. SS V12 API, which is not available in th
 - Uses Sony `CameraEx.startDirectShutter()` when the camera firmware exposes it, allowing the camera's own drive mode to handle physical S2 capture and continuous bursts.
 - While S2 is held, EyeFocus pauses face/eye tracking and preview-analysis work without restarting the camera preview between individual exposures.
 - After S2 is released and the final shutter callback has settled, EyeFocus restarts face detection and resumes face/eye acquisition.
+- Android S2 press/release events are authoritative once delivered; ScalarInput key-status polling is retained only as a fallback when the Android event stream is unavailable. This prevents a stale poll from ending a continuous-shutter burst early or handling the same release twice.
 - If native direct-shutter mode is unavailable, the app falls back to the EyeFocus-managed `CameraEx.burstableTakePicture()` capture loop.
 - Managed still capture waits asynchronously for the Sony preview reader to release its sequence before requesting the exposure. CameraSequence shutdown is owned by its worker and does not block the camera/UI thread.
 - Native magnification requests have a bounded callback watchdog. If Sony fails to deliver a state-change callback, EyeFocus clears the stale pending flag so later valid eye updates can retry rather than getting permanently blocked.
