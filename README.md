@@ -10,7 +10,7 @@ The target camera is the original ILCE-7 running firmware 3.20 in the Sony PlayM
 - **Target firmware:** 3.20
 - **Runtime:** Sony PlayMemories / Scalar Android environment
 - **Installation:** PMCA-RE
-- **Current app version:** 0.9.35 (version code 46)
+- **Current app version:** 0.9.36 (version code 47)
 
 Compatibility with other camera models or firmware versions is not guaranteed.
 
@@ -116,18 +116,16 @@ The compact three-line status HUD shows the current state message, left/right sh
 
 Pressing the camera's **MENU** key opens the camera menu. EyeFocus hides its overlay and status HUD while the native menu is open, then restores them when the menu is closed.
 
-### Opt-in diagnostic logging
+### Automatic diagnostic logging
 
-- Logging is **completely OFF by default**, including ordinary events, warnings, exceptions, crash-log capture, the pending-entry queue, and the background writer.
-- Hold **DELETE for about 850 ms** in either the main menu or Live View to open a confirmation prompt. When logging is OFF, it asks **“Do you want to START logging?”**; when logging is ON, it asks **“Do you want to STOP logging?”**.
-- **YES is focused by default** for the camera's directional controls. Select **NO** or dismiss the dialog to leave the current logging state unchanged.
-- Starting a session enables detailed application, camera, face/eye tracking, preview, sharpness, magnification, exposure, shutter, performance, warning, and exception diagnostics. It creates the background writer and crash handler only after the user confirms YES.
-- A unique file is reserved each time the app is launched from its main launcher screen under **`/mnt/sdcard/SonyEye/`**, using a name such as **`log-20261213-193000-123-p3446-e123456.txt`**. Filenames contain no underscore characters. This is tied to the launcher Activity rather than only the Android process, because the camera may keep the process alive after the app screen exits. When the camera clock is unset, the filename uses boot elapsed time instead of a misleading 1970 date. The app creates/writes the file only after the user confirms **YES** to START logging; logging remains OFF by default.
-- Logs from earlier app launches are never appended to or overwritten. Stopping and restarting diagnostic logging during the same app launch reuses that launch's file. Each run-specific file rotates at about 1 MB and retains its own previous segment.
-- If shared storage cannot be written, the logger uses its private app-storage fallback. The selected path is shown in the start/stop confirmation result.
-- Stopping writes a session-end marker, flushes pending entries, and syncs the log before shutting down the writer thread and restoring the previous uncaught-exception handler. If the flush cannot be confirmed, logging remains active.
-- Logging automatically starts **OFF** after an application process restart. Exiting the app while a session is active also requests a final flush and stop.
-
+- A new diagnostic file is created automatically every time EyeFocus is launched from its main launcher screen. Filenames are strictly sequential: **`log001.txt`**, **`log002.txt`**, **`log003.txt`**, and so on. They contain only letters and digits plus the `.txt` extension; no underscores or hyphens are used.
+- The files are stored under **`/mnt/sdcard/SonyEye/`** when shared storage is writable. The app writes and syncs the session header immediately during startup, before returning to the main menu, so the file does not depend on a later confirmation or delayed log-queue flush.
+- Each launch gets its own file. The logger checks existing files, including its rotated segment and private-storage fallback, before selecting the next available number. Existing logs are never appended to or overwritten.
+- Automatic logging records application lifecycle, camera, face/eye tracking, preview, sharpness, magnification, exposure, shutter, performance, warnings, exceptions and crash diagnostics.
+- Hold **DELETE for about 850 ms** in the main menu or Live View to open the logging control. When logging is active, it asks **“Do you want to STOP logging?”**; after a manual stop, it offers **“Do you want to START logging?”**. **YES is focused by default** for the camera's directional controls.
+- Stopping writes a session-end marker, flushes pending entries and syncs the active file before disabling the writer and restoring the previous uncaught-exception handler. Confirmed application exit also requests a final flush and stop.
+- If shared storage cannot be written, the logger uses a per-launch private app-storage fallback. A startup message reports the actual log path; private fallback files are under the app's internal storage and are not directly visible over USB.
+- Files larger than about 1 MB rotate to a matching per-log `.previous.txt` segment, retaining the current file and one previous segment.
 ## Main-menu settings
 
 The menu provides:
