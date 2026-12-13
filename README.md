@@ -10,7 +10,7 @@ The target camera is the original ILCE-7 running firmware 3.20 in the Sony PlayM
 - **Target firmware:** 3.20
 - **Runtime:** Sony PlayMemories / Scalar Android environment
 - **Installation:** PMCA-RE
-- **Current app version:** 0.9.23 (version code 34)
+- **Current app version:** 0.9.24 (version code 35)
 
 Compatibility with other camera models or firmware versions is not guaranteed.
 
@@ -131,6 +131,7 @@ The menu provides:
 | TRACKING SENSITIVITY | LOW / MEDIUM / HIGH |
 | EYE-LOSS HOLD TIME | 3s / 4s / 5s / UNLIMITED (UNTIL SHUTTER) |
 | SUBJECT LOCK | OFF / ON (retain the first detected subject by FaceInfo ID) |
+| VERBOSE LOGGING | OFF / ON (errors and important events are always logged; ON adds detailed telemetry) |
 
 Application preferences are stored locally by Android SharedPreferences and remain saved between app sessions.
 
