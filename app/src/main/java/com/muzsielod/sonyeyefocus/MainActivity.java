@@ -21,7 +21,7 @@ public final class MainActivity extends Activity {
     private static final long DELETE_LONG_PRESS_MS = 850L;
 
     private final Handler handler = new Handler();
-    private final TextView[] rows = new TextView[10];
+    private final TextView[] rows = new TextView[11];
     private LinearLayout menu;
     private ScrollView menuScroll;
     private TextView footer;
@@ -43,7 +43,7 @@ public final class MainActivity extends Activity {
     @Override
     public void onCreate(Bundle state) {
         super.onCreate(state);
-        AppLog.write(this, "MainActivity created; process logger was initialized by Application");
+        AppLog.writeEvent(this, "MainActivity created; process logger was initialized by Application");
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         getWindow().setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN,
                 WindowManager.LayoutParams.FLAG_FULLSCREEN);
@@ -80,7 +80,7 @@ public final class MainActivity extends Activity {
         String[] labels = new String[] {
                 "START LIVE VIEW", "HALF-PRESS EYE MAGNIFIER", "MAGNIFICATION LEVEL",
                 "MIN SHUTTER SPEED", "EYE SELECTION", "TRACKING SENSITIVITY",
-                "EYE-LOSS HOLD TIME", "SUBJECT LOCK", "VIEW LAST PHOTO", "EXIT APP"
+                "EYE-LOSS HOLD TIME", "SUBJECT LOCK", "VERBOSE LOGGING", "VIEW LAST PHOTO", "EXIT APP"
         };
         for (int i = 0; i < labels.length; i++) {
             TextView row = new TextView(this);
@@ -114,6 +114,8 @@ public final class MainActivity extends Activity {
             if (i == 5) value = "   " + EyeFocusSettings.sensitivityLabel(EyeFocusSettings.sensitivity(this));
             if (i == 6) value = "   " + EyeFocusSettings.eyeLossHoldLabel(EyeFocusSettings.eyeLossHoldSeconds(this));
             if (i == 7) value = EyeFocusSettings.subjectLock(this) ? "   ON" : "   OFF";
+            if (i == 8) value = EyeFocusSettings.verboseLogging(this)
+                    ? "   ON (detailed telemetry)" : "   OFF (errors/events only)";
             String label;
             switch (i) {
                 case 0: label = "START LIVE VIEW"; break;
@@ -124,7 +126,8 @@ public final class MainActivity extends Activity {
                 case 5: label = "TRACKING SENSITIVITY" + value; break;
                 case 6: label = "EYE-LOSS HOLD TIME" + value; break;
                 case 7: label = "SUBJECT LOCK" + value; break;
-                case 8: label = "VIEW LAST PHOTO"; break;
+                case 8: label = "VERBOSE LOGGING" + value; break;
+                case 9: label = "VIEW LAST PHOTO"; break;
                 default: label = "EXIT APP"; break;
             }
             rows[i].setText((i == selected ? "▶  " : "   ") + label);
@@ -180,6 +183,8 @@ public final class MainActivity extends Activity {
                     holds[(index + direction + holds.length) % holds.length]);
         } else if (selected == 7) {
             EyeFocusSettings.setSubjectLock(this, !EyeFocusSettings.subjectLock(this));
+        } else if (selected == 8) {
+            AppLog.setVerboseLogging(this, !EyeFocusSettings.verboseLogging(this));
         }
         renderMenu();
     }
@@ -187,9 +192,9 @@ public final class MainActivity extends Activity {
     private void activateSelected() {
         if (selected == 0) {
             startLiveView();
-        } else if (selected >= 1 && selected <= 7) {
+        } else if (selected >= 1 && selected <= 8) {
             changeSelected(1);
-        } else if (selected == 8) {
+        } else if (selected == 9) {
             openPhotoViewer(true);
         } else {
             confirmExit();
@@ -199,7 +204,7 @@ public final class MainActivity extends Activity {
     private void startLiveView() {
         if (liveViewOpening) return;
         liveViewOpening = true;
-        AppLog.write(this, "Starting Live View from menu shutter/selection");
+        AppLog.writeEvent(this, "Starting Live View from menu shutter/selection");
         try {
             startActivity(new Intent(this, LiveViewActivity.class));
         } catch (Throwable error) {
@@ -272,7 +277,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        AppLog.write(this, "MainActivity resumed");
+        AppLog.writeEvent(this, "MainActivity resumed");
         if (AppExit.consumeExitWhenMainResumes()) {
             AppLog.write(this, "Application exit confirmed from Live View");
             finish();
@@ -289,7 +294,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
-        AppLog.write(this, "MainActivity paused");
+        AppLog.writeEvent(this, "MainActivity paused");
         handler.removeCallbacks(deleteLongPress);
         super.onPause();
     }
