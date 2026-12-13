@@ -1631,8 +1631,6 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private boolean petPairIsContinuous(Point left, Point right) {
-
-    private boolean petPairIsContinuous(Point left, Point right) {
         int leftDx = left.x - petCandidateLeft.x;
         int leftDy = left.y - petCandidateLeft.y;
         int rightDx = right.x - petCandidateRight.x;
