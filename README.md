@@ -10,7 +10,7 @@ The target camera is the original ILCE-7 running firmware 3.20 in the Sony PlayM
 - **Target firmware:** 3.20
 - **Runtime:** Sony PlayMemories / Scalar Android environment
 - **Installation:** PMCA-RE
-- **Current app version:** 0.9.20 (version code 31)
+- **Current app version:** 0.9.21 (version code 32)
 
 Compatibility with other camera models or firmware versions is not guaranteed.
 
@@ -109,8 +109,10 @@ Pressing the camera's **MENU** key opens the camera menu. EyeFocus hides its ove
 - Records application events, camera/runtime capabilities, face and eye callbacks, preview availability, sharpness-state changes, magnification callbacks, exposure state, and exceptions.
 - Routine log messages are queued to a background writer to avoid synchronous file I/O on the camera/UI thread. Exception records are still written synchronously and synced to storage.
 - Writes the diagnostic log directly to **`/mnt/sdcard/LOG/log.txt`**. If shared storage cannot be used, the app falls back to its private app-storage log.
-- The diagnostic screen includes last-session performance measurements: face callback rate, processed/coalesced updates, face-processing time, preview-frame rates, sharpness-calculation time, magnification callback latency, and capture-to-preview recovery time.
-- The diagnostic screen shows the resolved log path. The file can be copied from the camera's SD-card storage for troubleshooting.
+- The diagnostic screen includes last-session performance measurements: face callback rate, processed/coalesced updates, face-processing time, preview-frame rates, sharpness-calculation time, magnification callback latency, capture-to-preview recovery, and native direct-shutter burst/frame statistics.
+- Diagnostic face callbacks are coalesced to the newest pending result and the on-screen log is capped to a recent rolling window.
+- The shared diagnostic log rotates at about 1 MB, retaining one previous log plus the current log. Reads and exports include only a bounded recent tail from each file.
+- Press **ENTER** or tap **EXPORT LOG FILE (.TXT)** to write a timestamped text snapshot to **`/mnt/sdcard/LOG/exports/`**. Export runs off the UI thread.
 
 ## Main-menu settings
 
