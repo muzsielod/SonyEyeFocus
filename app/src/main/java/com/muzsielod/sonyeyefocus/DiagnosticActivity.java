@@ -36,6 +36,17 @@ public final class DiagnosticActivity extends Activity implements SurfaceHolder.
     private SurfaceView previewView;
     private SurfaceHolder surfaceHolder;
     private TextView logView;
+    private TextView performanceView;
+
+    private final Runnable performanceUpdater = new Runnable() {
+        public void run() {
+            if (!resumed || isFinishing()) return;
+            if (performanceView != null) {
+                performanceView.setText(PerformanceMonitor.summary());
+            }
+            handler.postDelayed(this, 1000L);
+        }
+    };
 
     private CameraEx cameraEx;
     private Camera normalCamera;
@@ -155,6 +166,14 @@ public final class DiagnosticActivity extends Activity implements SurfaceHolder.
         });
         root.addView(export, new LinearLayout.LayoutParams(-1, 42));
 
+        performanceView = new TextView(this);
+        performanceView.setTextColor(Color.rgb(185, 215, 230));
+        performanceView.setTextSize(11);
+        performanceView.setPadding(12, 6, 12, 6);
+        performanceView.setBackgroundColor(Color.rgb(15, 25, 32));
+        performanceView.setText(PerformanceMonitor.summary());
+        root.addView(performanceView, new LinearLayout.LayoutParams(-1, 112));
+
         ScrollView scroll = new ScrollView(this);
         logView = new TextView(this);
         logView.setTextColor(Color.rgb(205, 220, 205));
@@ -184,6 +203,8 @@ public final class DiagnosticActivity extends Activity implements SurfaceHolder.
     protected void onResume() {
         super.onResume();
         resumed = true;
+        handler.removeCallbacks(performanceUpdater);
+        handler.post(performanceUpdater);
         if (surfaceHolder != null && surfaceHolder.getSurface() != null
                 && surfaceHolder.getSurface().isValid()) openCamera();
     }
@@ -192,6 +213,7 @@ public final class DiagnosticActivity extends Activity implements SurfaceHolder.
     protected void onPause() {
         resumed = false;
         handler.removeCallbacks(stopMagnificationTest);
+        handler.removeCallbacks(performanceUpdater);
         releaseCamera();
         super.onPause();
     }
