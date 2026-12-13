@@ -1097,7 +1097,20 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         final HandlerThread worker;
         final Handler workerHandler;
         synchronized (previewSequenceLock) {
-            if (previewSequenceThread != null || previewSequenceStopping) return;
+            if (previewSequenceThread != null || previewSequenceStopping) {
+                if (previewSequenceStopping && previewSequenceRestart == null) {
+                    previewSequenceRestart = new Runnable() {
+                        public void run() {
+                            previewSequenceRestart = null;
+                            if (resumed && previewStarted && !capturing && !shutterSequenceActive) {
+                                startSonyPreviewReader();
+                            }
+                        }
+                    };
+                    handler.postDelayed(previewSequenceRestart, 300L);
+                }
+                return;
+            }
             try {
                 worker = new HandlerThread("EyeFocusSonyPreview");
                 worker.start();
@@ -1826,6 +1839,10 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     private void stopPreviewOnly() {
         handler.removeCallbacks(previewSequenceFallback);
+        if (previewSequenceRestart != null) {
+            handler.removeCallbacks(previewSequenceRestart);
+            previewSequenceRestart = null;
+        }
         stopHalfPressMagnification("Preview surface destroyed");
         final Camera previewCamera = normalCamera;
         final CameraEx previewCameraEx = cameraEx;
@@ -1850,6 +1867,10 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         if (cameraReleasePending) return;
         cameraReleasePending = true;
         handler.removeCallbacks(previewSequenceFallback);
+        if (previewSequenceRestart != null) {
+            handler.removeCallbacks(previewSequenceRestart);
+            previewSequenceRestart = null;
+        }
         handler.removeCallbacks(resumeNativeDirectShutterTracking);
         nativeDirectShutterEnabled = false;
         clearPendingFaceUpdates();
