@@ -8,8 +8,8 @@ android {
         applicationId "com.muzsielod.sonyeyefocus"
         minSdkVersion 10
         targetSdkVersion 10
-        versionCode 46
-        versionName "0.9.35-hyphenated-logs"
+        versionCode 47
+        versionName "0.9.36-sequential-startup-logs"
     }
 
     compileOptions {
