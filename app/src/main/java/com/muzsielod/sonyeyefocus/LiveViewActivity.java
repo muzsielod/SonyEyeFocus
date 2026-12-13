@@ -1918,6 +1918,16 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 }
                 previewStarted = false;
                 faceDetectionStarted = false;
+                // The new Surface may have been created before asynchronous
+                // CameraSequence shutdown completed. Re-check here as well as in
+                // surfaceCreated(), otherwise that early surface callback can be
+                // missed and leave Live View stopped.
+                if (resumed && !cameraReleasePending && !capturing
+                        && !shutterSequenceActive && surfaceHolder != null
+                        && surfaceHolder.getSurface() != null
+                        && surfaceHolder.getSurface().isValid()) {
+                    openCameraIfNeeded();
+                }
             }
         });
     }
