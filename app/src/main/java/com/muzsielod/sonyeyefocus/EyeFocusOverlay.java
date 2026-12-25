@@ -29,6 +29,7 @@ final class EyeFocusOverlay extends View {
     private boolean selectedAvailable;
     private boolean selectedGood;
     private long sampleDeliveredAt;
+    private long lastMeasuredSampleDeliveredAt;
 
     EyeFocusOverlay(Context context) {
         super(context);
@@ -75,7 +76,8 @@ final class EyeFocusOverlay extends View {
     @Override
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
-        if (AppLog.isLoggingEnabled() && sampleDeliveredAt > 0L) {
+        if (AppLog.isLoggingEnabled() && sampleDeliveredAt > lastMeasuredSampleDeliveredAt) {
+            lastMeasuredSampleDeliveredAt = sampleDeliveredAt;
             PerformanceMonitor.recordOverlayDraw(SystemClock.uptimeMillis(), sampleDeliveredAt);
         }
         // During native magnification the eye marker can be misleading because the
