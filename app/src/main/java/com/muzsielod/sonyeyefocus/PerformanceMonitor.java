@@ -28,6 +28,7 @@ final class PerformanceMonitor {
     private static long sharpnessMaxMs;
 
     private static long magnificationRequests;
+    private static long magnificationCoalesced;
     private static long magnificationCallbacks;
     private static long magnificationLatencyTotalMs;
     private static long magnificationLatencyMaxMs;
@@ -59,7 +60,7 @@ final class PerformanceMonitor {
         androidPreviewFrames = androidPreviewFirstAt = androidPreviewLastAt = 0L;
         sonyPreviewFrames = sonyPreviewFirstAt = sonyPreviewLastAt = 0L;
         sharpnessCalculations = sharpnessTotalMs = sharpnessMaxMs = 0L;
-        magnificationRequests = magnificationCallbacks = 0L;
+        magnificationRequests = magnificationCallbacks = magnificationCoalesced = 0L;
         magnificationLatencyTotalMs = magnificationLatencyMaxMs = 0L;
         pendingMagnificationAt = 0L;
         captures = captureRecoveryTotalMs = captureRecoveryMaxMs = 0L;
@@ -125,6 +126,10 @@ final class PerformanceMonitor {
     static synchronized void recordMagnificationRequest(long now) {
         magnificationRequests++;
         pendingMagnificationAt = now;
+    }
+
+    static synchronized void recordMagnificationCoalesced() {
+        magnificationCoalesced++;
     }
 
     static synchronized void recordMagnificationCallback(long now) {
@@ -200,7 +205,8 @@ final class PerformanceMonitor {
                 .append("; avg/max ").append(avg(sharpnessTotalMs, sharpnessCalculations))
                 .append("/").append(sharpnessMaxMs).append(" ms\n");
         text.append("Magnification: ").append(magnificationRequests).append(" requests, ")
-                .append(magnificationCallbacks).append(" callbacks; latency avg/max ")
+                .append(magnificationCallbacks).append(" callbacks, ")
+                .append(magnificationCoalesced).append(" target updates coalesced; latency avg/max ")
                 .append(avg(magnificationLatencyTotalMs, magnificationCallbacks)).append("/")
                 .append(magnificationLatencyMaxMs).append(" ms\n");
         text.append("Capture recovery: ").append(captures).append(" captures; preview restore avg/max ")
