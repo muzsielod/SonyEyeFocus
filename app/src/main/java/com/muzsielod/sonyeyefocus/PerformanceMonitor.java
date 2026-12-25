@@ -9,6 +9,15 @@ final class PerformanceMonitor {
     private static long faceLastAt;
     private static long faceProcessTotalMs;
     private static long faceProcessMaxMs;
+    private static long faceDeliveryToProcessCount;
+    private static long faceDeliveryToProcessTotalMs;
+    private static long faceDeliveryToProcessMaxMs;
+    private static long faceDeliveryToFilterCount;
+    private static long faceDeliveryToFilterTotalMs;
+    private static long faceDeliveryToFilterMaxMs;
+    private static long overlayDrawCount;
+    private static long faceDeliveryToDrawTotalMs;
+    private static long faceDeliveryToDrawMaxMs;
 
     private static long androidPreviewFrames;
     private static long androidPreviewFirstAt;
@@ -22,6 +31,7 @@ final class PerformanceMonitor {
     private static long sharpnessMaxMs;
 
     private static long magnificationRequests;
+    private static long magnificationCoalesced;
     private static long magnificationCallbacks;
     private static long magnificationLatencyTotalMs;
     private static long magnificationLatencyMaxMs;
@@ -48,10 +58,13 @@ final class PerformanceMonitor {
         faceCallbacks = faceProcessed = faceCoalesced = 0L;
         faceFirstAt = faceLastAt = 0L;
         faceProcessTotalMs = faceProcessMaxMs = 0L;
+        faceDeliveryToProcessCount = faceDeliveryToProcessTotalMs = faceDeliveryToProcessMaxMs = 0L;
+        faceDeliveryToFilterCount = faceDeliveryToFilterTotalMs = faceDeliveryToFilterMaxMs = 0L;
+        overlayDrawCount = faceDeliveryToDrawTotalMs = faceDeliveryToDrawMaxMs = 0L;
         androidPreviewFrames = androidPreviewFirstAt = androidPreviewLastAt = 0L;
         sonyPreviewFrames = sonyPreviewFirstAt = sonyPreviewLastAt = 0L;
         sharpnessCalculations = sharpnessTotalMs = sharpnessMaxMs = 0L;
-        magnificationRequests = magnificationCallbacks = 0L;
+        magnificationRequests = magnificationCallbacks = magnificationCoalesced = 0L;
         magnificationLatencyTotalMs = magnificationLatencyMaxMs = 0L;
         pendingMagnificationAt = 0L;
         captures = captureRecoveryTotalMs = captureRecoveryMaxMs = 0L;
@@ -72,6 +85,30 @@ final class PerformanceMonitor {
 
     static synchronized void recordFaceCoalesced() {
         faceCoalesced++;
+    }
+
+    static synchronized void recordFaceDeliveryToProcess(long processedAt, long deliveredAt) {
+        if (deliveredAt <= 0L || processedAt < deliveredAt) return;
+        long latency = processedAt - deliveredAt;
+        faceDeliveryToProcessCount++;
+        faceDeliveryToProcessTotalMs += latency;
+        faceDeliveryToProcessMaxMs = Math.max(faceDeliveryToProcessMaxMs, latency);
+    }
+
+    static synchronized void recordFaceDeliveryToFilter(long filteredAt, long deliveredAt) {
+        if (deliveredAt <= 0L || filteredAt < deliveredAt) return;
+        long latency = filteredAt - deliveredAt;
+        faceDeliveryToFilterCount++;
+        faceDeliveryToFilterTotalMs += latency;
+        faceDeliveryToFilterMaxMs = Math.max(faceDeliveryToFilterMaxMs, latency);
+    }
+
+    static synchronized void recordOverlayDraw(long drawnAt, long deliveredAt) {
+        if (deliveredAt <= 0L || drawnAt < deliveredAt) return;
+        long latency = drawnAt - deliveredAt;
+        overlayDrawCount++;
+        faceDeliveryToDrawTotalMs += latency;
+        faceDeliveryToDrawMaxMs = Math.max(faceDeliveryToDrawMaxMs, latency);
     }
 
     static synchronized void recordFaceProcessed(long durationMs) {
@@ -101,6 +138,10 @@ final class PerformanceMonitor {
     static synchronized void recordMagnificationRequest(long now) {
         magnificationRequests++;
         pendingMagnificationAt = now;
+    }
+
+    static synchronized void recordMagnificationCoalesced() {
+        magnificationCoalesced++;
     }
 
     static synchronized void recordMagnificationCallback(long now) {
@@ -160,7 +201,14 @@ final class PerformanceMonitor {
                 .append("/s), processed ").append(faceProcessed)
                 .append(", coalesced ").append(faceCoalesced)
                 .append("; process avg/max ").append(avg(faceProcessTotalMs, faceProcessed))
-                .append("/").append(faceProcessMaxMs).append(" ms\n");
+                .append("/").append(faceProcessMaxMs).append(" ms\n")
+                .append("Face delivery->process avg/max ")
+                .append(avg(faceDeliveryToProcessTotalMs, faceDeliveryToProcessCount)).append("/")
+                .append(faceDeliveryToProcessMaxMs).append(" ms; delivery->filter avg/max ")
+                .append(avg(faceDeliveryToFilterTotalMs, faceDeliveryToFilterCount)).append("/")
+                .append(faceDeliveryToFilterMaxMs).append(" ms; delivery->draw avg/max ")
+                .append(avg(faceDeliveryToDrawTotalMs, overlayDrawCount)).append("/")
+                .append(faceDeliveryToDrawMaxMs).append(" ms (draw samples ").append(overlayDrawCount).append(")\n");
         text.append("Preview frames: Android ").append(androidPreviewFrames)
                 .append(" (").append(rate(androidPreviewFrames, androidPreviewFirstAt,
                         androidPreviewLastAt)).append("/s), Sony ")
@@ -171,7 +219,8 @@ final class PerformanceMonitor {
                 .append("; avg/max ").append(avg(sharpnessTotalMs, sharpnessCalculations))
                 .append("/").append(sharpnessMaxMs).append(" ms\n");
         text.append("Magnification: ").append(magnificationRequests).append(" requests, ")
-                .append(magnificationCallbacks).append(" callbacks; latency avg/max ")
+                .append(magnificationCallbacks).append(" callbacks, ")
+                .append(magnificationCoalesced).append(" target updates coalesced; latency avg/max ")
                 .append(avg(magnificationLatencyTotalMs, magnificationCallbacks)).append("/")
                 .append(magnificationLatencyMaxMs).append(" ms\n");
         text.append("Capture recovery: ").append(captures).append(" captures; preview restore avg/max ")
