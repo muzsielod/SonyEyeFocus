@@ -342,6 +342,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private Runnable magnificationRequestTimeout;
     // Latest desired centre while one native magnification command is in flight.
     private Point pendingMagnificationTarget;
+    private long pendingMagnificationTargetAt;
     private int magnificationRequestSequence;
     private int magnificationChoice;
     private int selectedMagnificationLevel = -1;
@@ -2501,6 +2502,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
         if (magnificationRequestPending) {
             pendingMagnificationTarget = copyPoint(smoothedMagnificationEye);
+            pendingMagnificationTargetAt = SystemClock.uptimeMillis();
             if (AppLog.isLoggingEnabled()) PerformanceMonitor.recordMagnificationCoalesced();
             return;
         }
@@ -2532,7 +2534,21 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
      */
     private void flushPendingMagnificationTarget() {
         Point target = pendingMagnificationTarget;
+        long targetAt = pendingMagnificationTargetAt;
         pendingMagnificationTarget = null;
+        pendingMagnificationTargetAt = 0L;
+        long now = SystemClock.uptimeMillis();
+        if (target != null && (targetAt <= 0L || now - targetAt > 350L)) {
+            // Never chase a target that became stale while Sony was processing a command.
+            if (currentEye != null && lastEyeSeenAt > 0L && now - lastEyeSeenAt <= 350L) {
+                target = copyPoint(currentEye);
+            } else if (currentFaceCenter != null && lastTrackedFaceAt > 0L
+                    && now - lastTrackedFaceAt <= 350L) {
+                target = copyPoint(currentFaceCenter);
+            } else {
+                target = null;
+            }
+        }
         if (target == null || !magnified || cameraEx == null || !previewStarted
                 || capturing || shutterSequenceActive || cameraMenuOpen
                 || (halfPressMagnificationEnabled && !halfShutterHeld)
@@ -2590,10 +2606,14 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                                     || !resumed || !previewStarted
                                     || (halfPressMagnificationEnabled && !halfShutterHeld)
                                     || capturing || shutterSequenceActive || cameraMenuOpen) return;
+                            long retryNow = SystemClock.uptimeMillis();
                             Point retryTarget = pendingMagnificationTarget != null
+                                    && pendingMagnificationTargetAt > 0L
+                                    && retryNow - pendingMagnificationTargetAt <= 350L
                                     ? copyPoint(pendingMagnificationTarget)
-                                    : currentMagnificationTarget(SystemClock.uptimeMillis());
+                                    : currentMagnificationTarget(retryNow);
                             pendingMagnificationTarget = null;
+                            pendingMagnificationTargetAt = 0L;
                             if (retryTarget == null) return;
                             if (AppLog.isLoggingEnabled()) AppLog.writeEvent(LiveViewActivity.this,
                                     "Reasserting native eye magnification after missing callback (one bounded retry)");
@@ -2619,6 +2639,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         if (cameraEx == null || (halfPressMagnificationEnabled && !halfShutterHeld)
                 || capturing || shutterSequenceActive || cameraMenuOpen) return;
         pendingMagnificationTarget = null;
+        pendingMagnificationTargetAt = 0L;
         int factor = ratioForLevel(level);
         int limit = Math.max(0, 1000 - (100000 / factor));
         int nextX = EyeFocusSettings.clamp(x, -limit, limit);
@@ -2666,6 +2687,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         magnifierLimit = 0;
         magnificationEye = null;
         pendingMagnificationTarget = null;
+        pendingMagnificationTargetAt = 0L;
         lastMagnifierUpdateAt = 0L;
         smoothedMagnificationEye = null;
         updateEyeOverlay();
