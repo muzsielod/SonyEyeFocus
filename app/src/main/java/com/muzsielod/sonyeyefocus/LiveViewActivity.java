@@ -434,6 +434,11 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private final EyePointFilter rightEyeFilter = new EyePointFilter();
     private int lastTrackedFaceId = -1;
     private long lastTrackedFaceAt;
+    private boolean hasLastTrackedFaceRect;
+    private int lastTrackedFaceLeft;
+    private int lastTrackedFaceTop;
+    private int lastTrackedFaceRight;
+    private int lastTrackedFaceBottom;
     private boolean autoSelectedLeft = true;
     private boolean pendingAutoEyeSelectionLeft;
     private int pendingAutoEyeSelectionFrames;
@@ -1603,6 +1608,22 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         return lastSeen > 0L && now - lastSeen > eyeLossHoldSeconds * 1000L;
     }
 
+    private float faceRectIoU(FaceInfo face) {
+        if (face == null || face.rect == null || !hasLastTrackedFaceRect) return 0.0f;
+        int left = Math.max(lastTrackedFaceLeft, face.rect.left);
+        int top = Math.max(lastTrackedFaceTop, face.rect.top);
+        int right = Math.min(lastTrackedFaceRight, face.rect.right);
+        int bottom = Math.min(lastTrackedFaceBottom, face.rect.bottom);
+        long intersection = (long) Math.max(0, right - left)
+                * (long) Math.max(0, bottom - top);
+        long previousArea = (long) Math.max(0, lastTrackedFaceRight - lastTrackedFaceLeft)
+                * (long) Math.max(0, lastTrackedFaceBottom - lastTrackedFaceTop);
+        long currentArea = (long) Math.max(0, face.rect.right - face.rect.left)
+                * (long) Math.max(0, face.rect.bottom - face.rect.top);
+        long union = previousArea + currentArea - intersection;
+        return union > 0L ? intersection / (float) union : 0.0f;
+    }
+
     private void processFaces(FaceInfo[] faces, long deliveredAt) {
         if (!resumed || cameraMenuOpen || cameraEx == null || capturing || shutterSequenceActive) return;
         long now = SystemClock.uptimeMillis();
@@ -1622,6 +1643,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         FaceInfo best = null;
         FaceInfo previous = null;
         FaceInfo locked = null;
+        FaceInfo associated = null;
+        float bestAssociationIoU = 0.0f;
         long bestArea = -1;
         int bestScore = Integer.MIN_VALUE;
         for (int i = 0; i < faces.length; i++) {
@@ -1634,6 +1657,13 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             if (lastTrackedFaceId >= 0 && face.id == lastTrackedFaceId) previous = face;
             if (subjectLockEnabled && lockedSubjectFaceId >= 0
                     && face.id == lockedSubjectFaceId) locked = face;
+            if (hasLastTrackedFaceRect && face.rect != null) {
+                float overlap = faceRectIoU(face);
+                if (overlap > bestAssociationIoU) {
+                    bestAssociationIoU = overlap;
+                    associated = face;
+                }
+            }
             if (best == null || face.score > bestScore || (face.score == bestScore && area > bestArea)) {
                 best = face;
                 bestScore = face.score;
@@ -1646,6 +1676,14 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 // An explicitly locked subject wins even if another face scores higher.
                 best = locked;
                 lockedSubjectLastSeenAt = now;
+            } else if (associated != null && bestAssociationIoU >= 0.25f) {
+                // Sony face IDs can churn; retain the geometrically continuous subject.
+                best = associated;
+                if (best.id >= 0) lockedSubjectFaceId = best.id;
+                lockedSubjectLastSeenAt = now;
+                if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this,
+                        "Subject lock retained by face-rectangle IoU=" + bestAssociationIoU
+                                + " after FaceInfo ID change; new id=" + best.id);
             } else if (!subjectLockExpired(now)) {
                 // Do not jump to a different person during the configured hold interval.
                 return;
@@ -1663,6 +1701,11 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 && previous != null && now - lastTrackedFaceAt < 900L
                 && previous.score >= bestScore - 12) {
             best = previous;
+        } else if (best != null && (!subjectLockEnabled || lockedSubjectFaceId < 0)
+                && previous == null && associated != null && bestAssociationIoU >= 0.25f
+                && now - lastTrackedFaceAt < 1200L) {
+            // Prefer the face overlapping the previous subject when Sony changes IDs.
+            best = associated;
         }
         if (best == null) return;
 
@@ -1674,6 +1717,16 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
         lastTrackedFaceId = best.id;
         lastTrackedFaceAt = now;
+        if (best.rect != null && best.rect.right > best.rect.left
+                && best.rect.bottom > best.rect.top) {
+            hasLastTrackedFaceRect = true;
+            lastTrackedFaceLeft = best.rect.left;
+            lastTrackedFaceTop = best.rect.top;
+            lastTrackedFaceRight = best.rect.right;
+            lastTrackedFaceBottom = best.rect.bottom;
+        } else {
+            hasLastTrackedFaceRect = false;
+        }
         currentFaceCenter = null;
         if (best.rect != null && best.rect.width() > 0 && best.rect.height() > 0) {
             currentFaceCenter = normalizePoint(new Point(best.rect.centerX(), best.rect.centerY()));
@@ -2242,6 +2295,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         rightEyeFilter.reset();
         lastTrackedFaceId = -1;
         lastTrackedFaceAt = 0L;
+        hasLastTrackedFaceRect = false;
         autoSelectedLeft = true;
         pendingAutoEyeSelectionLeft = false;
         pendingAutoEyeSelectionFrames = 0;
