@@ -105,57 +105,132 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         }
     }
 
-    /** Filters short-lived FaceInfo coordinate jitter without changing Sony detection. */
+    /**
+     * One Euro filter in Sony's normalized camera coordinate space. Slow motion
+     * receives stronger stabilization; fast motion raises the cutoff to reduce lag.
+     * A short, speed-gated prediction compensates for the time between FaceInfo
+     * delivery and drawing without extrapolating stationary eyes.
+     */
     private static final class EyePointFilter {
         private Point filtered;
+        private Point previousRaw;
         private Point pendingJump;
+        private float velocityX;
+        private float velocityY;
         private long lastAt;
 
-        synchronized Point update(Point raw, long now, float baseAlpha) {
+        synchronized Point update(Point raw, long now, float sensitivityAlpha) {
             if (raw == null) {
-                filtered = null;
-                pendingJump = null;
-                lastAt = 0L;
+                reset();
                 return null;
             }
-            if (filtered == null || lastAt == 0L) {
+            if (filtered == null || previousRaw == null || lastAt == 0L) {
                 filtered = copy(raw);
+                previousRaw = copy(raw);
                 pendingJump = null;
+                velocityX = velocityY = 0.0f;
                 lastAt = now;
                 return copy(filtered);
             }
-            long elapsed = Math.max(1L, Math.min(500L, now - lastAt));
+
+            long elapsedMs = now - lastAt;
+            if (elapsedMs <= 0L) elapsedMs = 1L;
+            if (elapsedMs > 500L) {
+                filtered = copy(raw);
+                previousRaw = copy(raw);
+                pendingJump = null;
+                velocityX = velocityY = 0.0f;
+                lastAt = now;
+                return copy(filtered);
+            }
+            float dt = Math.max(0.001f, Math.min(0.5f, elapsedMs / 1000.0f));
             int dx = raw.x - filtered.x;
             int dy = raw.y - filtered.y;
             double distance = Math.sqrt((double) dx * dx + (double) dy * dy);
-            // Reject isolated coordinate spikes. Accept a genuine large movement only
-            // after the next FaceInfo sample confirms approximately the same location.
-            double jumpLimit = Math.max(115.0, 900.0 * elapsed / 1000.0);
+
+            // Retain the existing two-sample spike guard; genuine large movements
+            // are accepted once the next FaceInfo sample confirms the new location.
+            double jumpLimit = Math.max(115.0, 900.0 * dt);
             if (distance > jumpLimit) {
                 if (pendingJump == null
                         || Math.abs(raw.x - pendingJump.x) > 85
                         || Math.abs(raw.y - pendingJump.y) > 85) {
                     pendingJump = copy(raw);
                     lastAt = now;
-                    return copy(filtered);
+                    previousRaw = copy(raw);
+                    velocityX *= 0.5f;
+                    velocityY *= 0.5f;
+                    return predictedPoint(0.0f);
                 }
                 filtered = copy(raw);
+                previousRaw = copy(raw);
                 pendingJump = null;
+                velocityX = velocityY = 0.0f;
                 lastAt = now;
                 return copy(filtered);
             }
+
             pendingJump = null;
-            float alpha = baseAlpha;
-            if (distance > 55.0) alpha = Math.min(0.82f, alpha + 0.18f);
-            filtered.x += Math.round(dx * alpha);
-            filtered.y += Math.round(dy * alpha);
+            float minCutoff;
+            float beta;
+            if (sensitivityAlpha <= 0.25f) {
+                minCutoff = 0.70f;
+                beta = 0.008f;
+            } else if (sensitivityAlpha >= 0.55f) {
+                minCutoff = 2.00f;
+                beta = 0.025f;
+            } else {
+                minCutoff = 1.20f;
+                beta = 0.015f;
+            }
+
+            float rawVelocityX = (raw.x - previousRaw.x) / dt;
+            float rawVelocityY = (raw.y - previousRaw.y) / dt;
+            float derivativeAlpha = alpha(1.0f, dt);
+            velocityX += derivativeAlpha * (rawVelocityX - velocityX);
+            velocityY += derivativeAlpha * (rawVelocityY - velocityY);
+
+            float cutoffX = minCutoff + beta * Math.abs(velocityX);
+            float cutoffY = minCutoff + beta * Math.abs(velocityY);
+            float alphaX = alpha(cutoffX, dt);
+            float alphaY = alpha(cutoffY, dt);
+            filtered.x += Math.round(alphaX * (raw.x - filtered.x));
+            filtered.y += Math.round(alphaY * (raw.y - filtered.y));
+            previousRaw = copy(raw);
             lastAt = now;
-            return copy(filtered);
+
+            double speed = Math.sqrt((double) velocityX * velocityX
+                    + (double) velocityY * velocityY);
+            float predictionSeconds = speed >= 90.0 ? 0.075f : 0.0f;
+            return predictedPoint(predictionSeconds);
+        }
+
+        private Point predictedPoint(float seconds) {
+            if (filtered == null) return null;
+            float offsetX = velocityX * seconds;
+            float offsetY = velocityY * seconds;
+            double distance = Math.sqrt(offsetX * offsetX + offsetY * offsetY);
+            if (distance > 75.0) {
+                float scale = 75.0f / (float) distance;
+                offsetX *= scale;
+                offsetY *= scale;
+            }
+            return new Point(
+                    EyeFocusSettings.clamp(Math.round(filtered.x + offsetX), -1000, 1000),
+                    EyeFocusSettings.clamp(Math.round(filtered.y + offsetY), -1000, 1000));
+        }
+
+        private static float alpha(float cutoff, float dt) {
+            float safeCutoff = Math.max(0.01f, cutoff);
+            float tau = 1.0f / (float) (2.0 * Math.PI * safeCutoff);
+            return 1.0f / (1.0f + tau / dt);
         }
 
         synchronized void reset() {
             filtered = null;
+            previousRaw = null;
             pendingJump = null;
+            velocityX = velocityY = 0.0f;
             lastAt = 0L;
         }
 
@@ -357,6 +432,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private int lastTrackedFaceId = -1;
     private long lastTrackedFaceAt;
     private boolean autoSelectedLeft = true;
+    private boolean pendingAutoEyeSelectionLeft;
+    private int pendingAutoEyeSelectionFrames;
     private final SharpnessMeter leftSharpness = new SharpnessMeter();
     private final SharpnessMeter rightSharpness = new SharpnessMeter();
     private long lastSharpnessSampleAt;
@@ -1692,10 +1769,24 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         // before switching sides so tiny coordinate noise cannot alternate eyes.
         long leftDistance = (long) left.x * left.x + (long) left.y * left.y;
         long rightDistance = (long) right.x * right.x + (long) right.y * right.y;
-        if (autoSelectedLeft) {
-            if (rightDistance + 3600L < leftDistance) autoSelectedLeft = false;
-        } else if (leftDistance + 3600L < rightDistance) {
-            autoSelectedLeft = true;
+        boolean switchRequested = autoSelectedLeft
+                ? rightDistance + 3600L < leftDistance
+                : leftDistance + 3600L < rightDistance;
+        if (switchRequested) {
+            boolean requestedLeft = !autoSelectedLeft;
+            if (pendingAutoEyeSelectionFrames > 0
+                    && pendingAutoEyeSelectionLeft == requestedLeft) {
+                pendingAutoEyeSelectionFrames++;
+            } else {
+                pendingAutoEyeSelectionLeft = requestedLeft;
+                pendingAutoEyeSelectionFrames = 1;
+            }
+            if (pendingAutoEyeSelectionFrames >= 2) {
+                autoSelectedLeft = requestedLeft;
+                pendingAutoEyeSelectionFrames = 0;
+            }
+        } else {
+            pendingAutoEyeSelectionFrames = 0;
         }
         return autoSelectedLeft ? left : right;
     }
@@ -2133,6 +2224,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         lastTrackedFaceId = -1;
         lastTrackedFaceAt = 0L;
         autoSelectedLeft = true;
+        pendingAutoEyeSelectionLeft = false;
+        pendingAutoEyeSelectionFrames = 0;
         lockedSubjectFaceId = -1;
         lockedSubjectLastSeenAt = 0L;
         currentFaceCenter = null;
