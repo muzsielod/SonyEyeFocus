@@ -1685,7 +1685,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         Point filteredLeft = leftEyeFilter.update(rawLeft, now, alpha);
         Point filteredRight = rightEyeFilter.update(rawRight, now, alpha);
         if (AppLog.isLoggingEnabled()) {
-            PerformanceMonitor.recordFaceDeliveryToFilter(now, latestFaceInfoDeliveredAt);
+            PerformanceMonitor.recordFaceDeliveryToFilter(SystemClock.uptimeMillis(), latestFaceInfoDeliveredAt);
         }
         leftEyePoint = filteredLeft;
         rightEyePoint = filteredRight;
@@ -2495,16 +2495,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 || !previewStarted || capturing || shutterSequenceActive || cameraMenuOpen
                 || eye == null) return;
 
-        int alphaPercent = sensitivity == EyeFocusSettings.SENS_LOW ? 22
-                : (sensitivity == EyeFocusSettings.SENS_HIGH ? 68 : 43);
-        if (smoothedMagnificationEye == null) {
-            smoothedMagnificationEye = copyPoint(eye);
-        } else {
-            smoothedMagnificationEye.x += Math.round((eye.x - smoothedMagnificationEye.x)
-                    * (alphaPercent / 100.0f));
-            smoothedMagnificationEye.y += Math.round((eye.y - smoothedMagnificationEye.y)
-                    * (alphaPercent / 100.0f));
-        }
+        // EyePointFilter already applies sensitivity-adaptive smoothing and prediction.
+        // Do not add a second fixed-alpha filter here; it would reintroduce tracking lag.
+        smoothedMagnificationEye = copyPoint(eye);
 
         if (magnificationRequestPending) {
             pendingMagnificationTarget = copyPoint(smoothedMagnificationEye);
