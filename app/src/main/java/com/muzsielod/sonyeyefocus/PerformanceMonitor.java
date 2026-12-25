@@ -12,6 +12,9 @@ final class PerformanceMonitor {
     private static long faceDeliveryToProcessCount;
     private static long faceDeliveryToProcessTotalMs;
     private static long faceDeliveryToProcessMaxMs;
+    private static long faceDeliveryToFilterCount;
+    private static long faceDeliveryToFilterTotalMs;
+    private static long faceDeliveryToFilterMaxMs;
     private static long overlayDrawCount;
     private static long faceDeliveryToDrawTotalMs;
     private static long faceDeliveryToDrawMaxMs;
@@ -56,6 +59,7 @@ final class PerformanceMonitor {
         faceFirstAt = faceLastAt = 0L;
         faceProcessTotalMs = faceProcessMaxMs = 0L;
         faceDeliveryToProcessCount = faceDeliveryToProcessTotalMs = faceDeliveryToProcessMaxMs = 0L;
+        faceDeliveryToFilterCount = faceDeliveryToFilterTotalMs = faceDeliveryToFilterMaxMs = 0L;
         overlayDrawCount = faceDeliveryToDrawTotalMs = faceDeliveryToDrawMaxMs = 0L;
         androidPreviewFrames = androidPreviewFirstAt = androidPreviewLastAt = 0L;
         sonyPreviewFrames = sonyPreviewFirstAt = sonyPreviewLastAt = 0L;
@@ -89,6 +93,14 @@ final class PerformanceMonitor {
         faceDeliveryToProcessCount++;
         faceDeliveryToProcessTotalMs += latency;
         faceDeliveryToProcessMaxMs = Math.max(faceDeliveryToProcessMaxMs, latency);
+    }
+
+    static synchronized void recordFaceDeliveryToFilter(long filteredAt, long deliveredAt) {
+        if (deliveredAt <= 0L || filteredAt < deliveredAt) return;
+        long latency = filteredAt - deliveredAt;
+        faceDeliveryToFilterCount++;
+        faceDeliveryToFilterTotalMs += latency;
+        faceDeliveryToFilterMaxMs = Math.max(faceDeliveryToFilterMaxMs, latency);
     }
 
     static synchronized void recordOverlayDraw(long drawnAt, long deliveredAt) {
@@ -192,7 +204,9 @@ final class PerformanceMonitor {
                 .append("/").append(faceProcessMaxMs).append(" ms\n")
                 .append("Face delivery->process avg/max ")
                 .append(avg(faceDeliveryToProcessTotalMs, faceDeliveryToProcessCount)).append("/")
-                .append(faceDeliveryToProcessMaxMs).append(" ms; delivery->draw avg/max ")
+                .append(faceDeliveryToProcessMaxMs).append(" ms; delivery->filter avg/max ")
+                .append(avg(faceDeliveryToFilterTotalMs, faceDeliveryToFilterCount)).append("/")
+                .append(faceDeliveryToFilterMaxMs).append(" ms; delivery->draw avg/max ")
                 .append(avg(faceDeliveryToDrawTotalMs, overlayDrawCount)).append("/")
                 .append(faceDeliveryToDrawMaxMs).append(" ms (draw samples ").append(overlayDrawCount).append(")\n");
         text.append("Preview frames: Android ").append(androidPreviewFrames)

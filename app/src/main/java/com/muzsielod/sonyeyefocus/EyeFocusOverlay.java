@@ -75,7 +75,7 @@ final class EyeFocusOverlay extends View {
     @Override
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
-        if (sampleDeliveredAt > 0L) {
+        if (AppLog.isLoggingEnabled() && sampleDeliveredAt > 0L) {
             PerformanceMonitor.recordOverlayDraw(SystemClock.uptimeMillis(), sampleDeliveredAt);
         }
         // During native magnification the eye marker can be misleading because the

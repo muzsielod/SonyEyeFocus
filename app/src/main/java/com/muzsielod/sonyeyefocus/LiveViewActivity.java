@@ -1684,6 +1684,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 : (sensitivity == EyeFocusSettings.SENS_HIGH ? 0.58f : 0.40f);
         Point filteredLeft = leftEyeFilter.update(rawLeft, now, alpha);
         Point filteredRight = rightEyeFilter.update(rawRight, now, alpha);
+        if (AppLog.isLoggingEnabled()) {
+            PerformanceMonitor.recordFaceDeliveryToFilter(now, latestFaceInfoDeliveredAt);
+        }
         leftEyePoint = filteredLeft;
         rightEyePoint = filteredRight;
         // Keep sharpness sampling at the same filtered eye anchors used by the UI.
