@@ -13,6 +13,7 @@ This document tracks the latency/tracking work separately from the stable `main`
 - Replaced fixed-alpha eye smoothing with a One Euro-style adaptive filter in the normalized camera coordinate space. The existing two-sample large-jump guard remains.
 - Added a conservative, speed-gated 75 ms constant-velocity prediction, capped to 75 normalized coordinate units. Prediction is disabled for slow/stationary samples.
 - Strengthened AUTO eye selection: the existing centre-distance margin is retained, and a switch must be requested by two consecutive samples.
+- Added nearest-face association using face-rectangle IoU when Sony changes FaceInfo IDs. When SUBJECT LOCK is enabled, a geometrically continuous face can inherit the lock under an IoU threshold of 0.25.
 - Added a single latest-desired magnification target slot. While a native request is in flight, newer eye targets replace the pending target. After the callback, a new native command is issued only when the latest target exceeds the existing sensitivity-dependent deadband.
 - Added a coalesced-target count to the magnification performance summary.
 - Preserved the native callback watchdog and its single bounded retry. The retry prefers the newest coalesced target when one exists.
@@ -35,7 +36,6 @@ These were verified in the pre-upgrade code and were not duplicated:
 
 These items remain open; do not describe them as completed:
 
-- **Face association across FaceInfo ID churn:** current subject continuity still relies primarily on Sony face IDs and confidence. IoU/nearest-face association is not yet implemented.
 - **SUBJECT LOCK default:** it remains OFF by default to preserve existing user preferences and behaviour. Automatically enabling it needs real-camera evaluation.
 - **Marker lifetime reduction:** remains 600 ms. Test 300 ms (and possibly 200 ms) before changing it; the current interval may be masking brief Sony metadata gaps.
 - **Stop/release debounce:** no extra 150–250 ms debounce was added. Physical S1 release remains immediate; the configured eye-loss hold already suppresses short detection gaps.
@@ -54,7 +54,7 @@ Build success does not validate Sony firmware behaviour. On an original ILCE-7 r
 1. AUTO mode: initial acquisition, slow eye movement, fast movement, camera pan, subject stationary, and eye landmark loss/reacquisition.
 2. HALF-PRESS ONLY: S1 down/up, press while an eye is already detected, press while no target is available, and repeated short presses.
 3. Magnification: callback success, callback timeout/retry, small movements inside the deadband, large movements while a request is pending, and explicit stop.
-4. Subject changes: one person, two people crossing, face ID changes, temporary occlusion, and SUBJECT LOCK both OFF and ON.
+4. Subject changes: one person, two people crossing, face ID changes, temporary occlusion, and SUBJECT LOCK both OFF and ON. Verify that IoU association does not transfer a lock to the wrong person; the 0.25 threshold may need tuning.
 5. Capture interaction: single exposure, continuous burst, release during tracking, and tracking resumption.
 6. Portrait/landscape and static targets near the preview edges to assess marker alignment.
 7. Compare delivery-to-process, delivery-to-filter, delivery-to-draw, magnification request count, coalesced target count, and callback latency in opt-in diagnostics.
