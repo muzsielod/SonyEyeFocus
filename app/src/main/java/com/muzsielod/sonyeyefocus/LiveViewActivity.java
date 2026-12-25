@@ -170,23 +170,29 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     // pending data while the main thread is busy, avoiding a stale callback backlog.
     private final Object faceUpdateLock = new Object();
     private FaceInfo[] latestPendingFaces;
+    private long latestPendingFaceDeliveredAt;
+    private volatile long latestFaceInfoDeliveredAt;
     private boolean hasPendingFaceUpdate;
     private boolean faceProcessorQueued;
 
     private final Runnable faceProcessor = new Runnable() {
         public void run() {
             FaceInfo[] latest;
+            long deliveredAt;
             synchronized (faceUpdateLock) {
                 if (!hasPendingFaceUpdate) {
                     faceProcessorQueued = false;
                     return;
                 }
                 latest = latestPendingFaces;
+                deliveredAt = latestPendingFaceDeliveredAt;
                 latestPendingFaces = null;
+                latestPendingFaceDeliveredAt = 0L;
                 hasPendingFaceUpdate = false;
             }
             long startedAt = SystemClock.uptimeMillis();
-            processFaces(latest);
+            if (AppLog.isLoggingEnabled()) PerformanceMonitor.recordFaceDeliveryToProcess(startedAt, deliveredAt);
+            processFaces(latest, deliveredAt);
             if (AppLog.isLoggingEnabled()) PerformanceMonitor.recordFaceProcessed(
                     SystemClock.uptimeMillis() - startedAt);
             synchronized (faceUpdateLock) {
@@ -199,10 +205,11 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         }
     };
 
-    private void queueFaceUpdate(FaceInfo[] faces) {
+    private void queueFaceUpdate(FaceInfo[] faces, long deliveredAt) {
         synchronized (faceUpdateLock) {
             if (hasPendingFaceUpdate && AppLog.isLoggingEnabled()) PerformanceMonitor.recordFaceCoalesced();
             latestPendingFaces = faces == null ? null : (FaceInfo[]) faces.clone();
+            latestPendingFaceDeliveredAt = deliveredAt;
             hasPendingFaceUpdate = true;
             if (!faceProcessorQueued) {
                 faceProcessorQueued = true;
@@ -214,6 +221,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private void clearPendingFaceUpdates() {
         synchronized (faceUpdateLock) {
             latestPendingFaces = null;
+            latestPendingFaceDeliveredAt = 0L;
             hasPendingFaceUpdate = false;
             faceProcessorQueued = false;
             handler.removeCallbacks(faceProcessor);
@@ -465,8 +473,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             new CameraEx.FaceDetectionListener() {
         public void onFaceDetected(final FaceInfo[] faces, CameraEx source) {
             if (source != cameraEx || !resumed) return;
-            if (AppLog.isLoggingEnabled()) PerformanceMonitor.recordFaceCallback(SystemClock.uptimeMillis());
-            queueFaceUpdate(faces);
+            long deliveredAt = SystemClock.uptimeMillis();
+            if (AppLog.isLoggingEnabled()) PerformanceMonitor.recordFaceCallback(deliveredAt);
+            queueFaceUpdate(faces, deliveredAt);
         }
     };
 
@@ -1512,9 +1521,10 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         return lastSeen > 0L && now - lastSeen > eyeLossHoldSeconds * 1000L;
     }
 
-    private void processFaces(FaceInfo[] faces) {
+    private void processFaces(FaceInfo[] faces, long deliveredAt) {
         if (!resumed || cameraMenuOpen || cameraEx == null || capturing || shutterSequenceActive) return;
         long now = SystemClock.uptimeMillis();
+        latestFaceInfoDeliveredAt = deliveredAt > 0L ? deliveredAt : now;
 
         if (faces == null || faces.length == 0) {
             if (subjectLockEnabled && lockedSubjectFaceId >= 0
@@ -2155,7 +2165,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     rightSharpness.available, rightSharpness.good, rightSharpness.score,
                     selected != null && selected.available,
                     selected != null && selected.good,
-                    selected == null ? 0.0f : selected.score);
+                    selected == null ? 0.0f : selected.score,
+                    latestFaceInfoDeliveredAt);
         }
     }
 
