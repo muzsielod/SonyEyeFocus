@@ -1760,6 +1760,17 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         return null;
     }
 
+    private Point freshMagnificationTarget(long now) {
+        if (currentEye != null && lastEyeSeenAt > 0L && now - lastEyeSeenAt <= 350L) {
+            return currentEye;
+        }
+        if (currentFaceCenter != null && lastTrackedFaceAt > 0L
+                && now - lastTrackedFaceAt <= 350L) {
+            return currentFaceCenter;
+        }
+        return null;
+    }
+
     private Point selectEye(FaceInfo face) {
         Point left = leftEyePoint;
         Point right = rightEyePoint;
@@ -2540,14 +2551,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         long now = SystemClock.uptimeMillis();
         if (target != null && (targetAt <= 0L || now - targetAt > 350L)) {
             // Never chase a target that became stale while Sony was processing a command.
-            if (currentEye != null && lastEyeSeenAt > 0L && now - lastEyeSeenAt <= 350L) {
-                target = copyPoint(currentEye);
-            } else if (currentFaceCenter != null && lastTrackedFaceAt > 0L
-                    && now - lastTrackedFaceAt <= 350L) {
-                target = copyPoint(currentFaceCenter);
-            } else {
-                target = null;
-            }
+            target = copyPoint(freshMagnificationTarget(now));
         }
         if (target == null || !magnified || cameraEx == null || !previewStarted
                 || capturing || shutterSequenceActive || cameraMenuOpen
@@ -2594,7 +2598,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                         && (!halfPressMagnificationEnabled || halfShutterHeld)
                         && !capturing && !shutterSequenceActive && !cameraMenuOpen;
                 final boolean retryScheduled = retryTriggerActive
-                        && currentMagnificationTarget(SystemClock.uptimeMillis()) != null
+                        && freshMagnificationTarget(SystemClock.uptimeMillis()) != null
                         && magnificationTimeoutRetries < MAX_MAGNIFICATION_TIMEOUT_RETRIES;
                 if (retryScheduled) {
                     magnificationTimeoutRetries++;
@@ -2611,7 +2615,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                                     && pendingMagnificationTargetAt > 0L
                                     && retryNow - pendingMagnificationTargetAt <= 350L
                                     ? copyPoint(pendingMagnificationTarget)
-                                    : currentMagnificationTarget(retryNow);
+                                    : freshMagnificationTarget(retryNow);
                             pendingMagnificationTarget = null;
                             pendingMagnificationTargetAt = 0L;
                             if (retryTarget == null) return;
