@@ -1729,6 +1729,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         latestFaceInfoDeliveredAt = deliveredAt > 0L ? deliveredAt : now;
 
         if (faces == null || faces.length == 0) {
+            if (AppLog.isLoggingEnabled()) PerformanceMonitor.recordFaceSampleWithoutFace();
             if (subjectLockEnabled && lockedSubjectFaceId >= 0
                     && !subjectLockExpired(now)) return;
             if (lockedSubjectFaceId >= 0) {
@@ -1833,6 +1834,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
         Point rawLeft = normalizePoint(best.leftEye);
         Point rawRight = normalizePoint(best.rightEye);
+        if (rawLeft == null && rawRight == null && AppLog.isLoggingEnabled()) {
+            PerformanceMonitor.recordFaceSampleWithoutEyes();
+        }
         float alpha = sensitivity == EyeFocusSettings.SENS_LOW ? 0.24f
                 : (sensitivity == EyeFocusSettings.SENS_HIGH ? 0.58f : 0.40f);
         Point filteredLeft = leftEyeFilter.update(rawLeft, now, alpha);
