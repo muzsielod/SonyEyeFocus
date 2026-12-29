@@ -18,6 +18,7 @@ This document tracks the latency/tracking work separately from the stable `main`
 - Added a coalesced-target count to the magnification performance summary.
 - Updated the eye-coordinate jump guard to distinguish isolated spikes from sustained directional movement. A pan is accepted after two directionally consistent samples, then followed for a short 450 ms motion window while direction remains consistent; large unrelated jumps still require confirmation.
 - Added opt-in performance counters for large eye-coordinate jumps held by the guard and coherent-pan recoveries.
+- Added separate counts for FaceInfo callbacks with no detected face and callbacks with a face but no eye landmarks, so a failed pan test can distinguish detector dropouts from filter rejection.
 - Preserved the native callback watchdog and its single bounded retry. The retry prefers the newest coalesced target when one exists.
 
 ## Already present before this upgrade
