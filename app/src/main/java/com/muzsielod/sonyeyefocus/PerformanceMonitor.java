@@ -20,6 +20,8 @@ final class PerformanceMonitor {
     private static long faceDeliveryToDrawMaxMs;
     private static long eyeJumpGuarded;
     private static long eyePanRecoveries;
+    private static long faceSamplesWithoutFace;
+    private static long faceSamplesWithoutEyes;
 
     private static long androidPreviewFrames;
     private static long androidPreviewFirstAt;
@@ -64,6 +66,7 @@ final class PerformanceMonitor {
         faceDeliveryToFilterCount = faceDeliveryToFilterTotalMs = faceDeliveryToFilterMaxMs = 0L;
         overlayDrawCount = faceDeliveryToDrawTotalMs = faceDeliveryToDrawMaxMs = 0L;
         eyeJumpGuarded = eyePanRecoveries = 0L;
+        faceSamplesWithoutFace = faceSamplesWithoutEyes = 0L;
         androidPreviewFrames = androidPreviewFirstAt = androidPreviewLastAt = 0L;
         sonyPreviewFrames = sonyPreviewFirstAt = sonyPreviewLastAt = 0L;
         sharpnessCalculations = sharpnessTotalMs = sharpnessMaxMs = 0L;
@@ -112,6 +115,14 @@ final class PerformanceMonitor {
         overlayDrawCount++;
         faceDeliveryToDrawTotalMs += latency;
         faceDeliveryToDrawMaxMs = Math.max(faceDeliveryToDrawMaxMs, latency);
+    }
+
+    static synchronized void recordFaceSampleWithoutFace() {
+        faceSamplesWithoutFace++;
+    }
+
+    static synchronized void recordFaceSampleWithoutEyes() {
+        faceSamplesWithoutEyes++;
     }
 
     static synchronized void recordEyeJumpGuarded() {
@@ -220,6 +231,9 @@ final class PerformanceMonitor {
                 .append(faceDeliveryToFilterMaxMs).append(" ms; delivery->draw avg/max ")
                 .append(avg(faceDeliveryToDrawTotalMs, overlayDrawCount)).append("/")
                 .append(faceDeliveryToDrawMaxMs).append(" ms (draw samples ").append(overlayDrawCount).append(")\n");
+        text.append("Detector gaps: ").append(faceSamplesWithoutFace)
+                .append(" no-face callbacks, ").append(faceSamplesWithoutEyes)
+                .append(" face callbacks without eye landmarks\n");
         text.append("Eye motion guard: ").append(eyeJumpGuarded)
                 .append(" large jumps held, ").append(eyePanRecoveries)
                 .append(" coherent-pan recoveries\n");
