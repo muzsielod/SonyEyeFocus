@@ -119,6 +119,17 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         private float velocityY;
         private long lastAt;
 
+        // A large isolated landmark error must not move the filter. Two consecutive
+        // samples that continue in a similar direction, however, are evidence of
+        // real image motion (for example, the photographer panning the camera).
+        private int pendingJumpDx;
+        private int pendingJumpDy;
+        private int lastMotionDx;
+        private int lastMotionDy;
+        private int coherentMotionSamples;
+        private long lastMotionAt;
+        private long coherentMotionAt;
+
         synchronized Point update(Point raw, long now, float sensitivityAlpha) {
             if (raw == null) {
                 reset();
@@ -128,6 +139,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 filtered = copy(raw);
                 previousRaw = copy(raw);
                 pendingJump = null;
+                clearMotionHistory();
                 velocityX = velocityY = 0.0f;
                 lastAt = now;
                 return copy(filtered);
@@ -139,38 +151,83 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 filtered = copy(raw);
                 previousRaw = copy(raw);
                 pendingJump = null;
+                clearMotionHistory();
                 velocityX = velocityY = 0.0f;
                 lastAt = now;
                 return copy(filtered);
             }
             float dt = Math.max(0.001f, Math.min(0.5f, elapsedMs / 1000.0f));
+            int rawStepX = raw.x - previousRaw.x;
+            int rawStepY = raw.y - previousRaw.y;
             int dx = raw.x - filtered.x;
             int dy = raw.y - filtered.y;
             double distance = Math.sqrt((double) dx * dx + (double) dy * dy);
 
-            // Retain the existing two-sample spike guard; genuine large movements
-            // are accepted once the next FaceInfo sample confirms the new location.
+            // Retain the spike guard, but recognize sustained directional movement.
+            // Without this, a fast pan can produce a new point more than 85 units
+            // from the previous candidate on every callback, so the filter rejects
+            // every sample and never catches up.
             double jumpLimit = Math.max(115.0, 900.0 * dt);
             if (distance > jumpLimit) {
-                if (pendingJump == null
-                        || Math.abs(raw.x - pendingJump.x) > 85
-                        || Math.abs(raw.y - pendingJump.y) > 85) {
+                boolean confirmsNearbyTarget = pendingJump != null
+                        && Math.abs(raw.x - pendingJump.x) <= 85
+                        && Math.abs(raw.y - pendingJump.y) <= 85;
+                int candidateStepX = pendingJump == null ? 0 : raw.x - pendingJump.x;
+                int candidateStepY = pendingJump == null ? 0 : raw.y - pendingJump.y;
+                boolean confirmsDirectionalMotion = pendingJump != null
+                        && isCoherentMotion(pendingJumpDx, pendingJumpDy,
+                                candidateStepX, candidateStepY);
+                boolean continuesEstablishedMotion = pendingJump == null
+                        && coherentMotionSamples >= 2
+                        && coherentMotionAt > 0L
+                        && now - coherentMotionAt <= 450L
+                        && isCoherentMotion(lastMotionDx, lastMotionDy, rawStepX, rawStepY);
+
+                if (!confirmsNearbyTarget && !confirmsDirectionalMotion
+                        && !continuesEstablishedMotion) {
                     pendingJump = copy(raw);
+                    pendingJumpDx = rawStepX;
+                    pendingJumpDy = rawStepY;
                     lastAt = now;
                     previousRaw = copy(raw);
                     velocityX *= 0.5f;
                     velocityY *= 0.5f;
+                    if (AppLog.isLoggingEnabled()) PerformanceMonitor.recordEyeJumpGuarded();
                     return predictedPoint(0.0f);
                 }
+
+                if (confirmsDirectionalMotion) {
+                    // Seed the motion history with the first candidate segment; the
+                    // confirming segment below promotes it to established movement.
+                    lastMotionDx = pendingJumpDx;
+                    lastMotionDy = pendingJumpDy;
+                    coherentMotionSamples = 1;
+                    lastMotionAt = now - elapsedMs;
+                    coherentMotionAt = 0L;
+                } else if (confirmsNearbyTarget && !continuesEstablishedMotion) {
+                    clearMotionHistory();
+                }
+
                 filtered = copy(raw);
                 previousRaw = copy(raw);
                 pendingJump = null;
-                velocityX = velocityY = 0.0f;
+                pendingJumpDx = pendingJumpDy = 0;
+                float derivativeAlpha = alpha(1.0f, dt);
+                velocityX += derivativeAlpha * (rawStepX / dt - velocityX);
+                velocityY += derivativeAlpha * (rawStepY / dt - velocityY);
                 lastAt = now;
-                return copy(filtered);
+                noteMotion(rawStepX, rawStepY, now);
+                if ((confirmsDirectionalMotion || continuesEstablishedMotion)
+                        && AppLog.isLoggingEnabled()) {
+                    PerformanceMonitor.recordEyePanRecovery();
+                }
+                double speed = Math.sqrt((double) velocityX * velocityX
+                        + (double) velocityY * velocityY);
+                return predictedPoint(speed >= 90.0 ? 0.075f : 0.0f);
             }
 
             pendingJump = null;
+            pendingJumpDx = pendingJumpDy = 0;
             float minCutoff;
             float beta;
             if (sensitivityAlpha <= 0.25f) {
@@ -184,8 +241,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 beta = 0.015f;
             }
 
-            float rawVelocityX = (raw.x - previousRaw.x) / dt;
-            float rawVelocityY = (raw.y - previousRaw.y) / dt;
+            float rawVelocityX = rawStepX / dt;
+            float rawVelocityY = rawStepY / dt;
             float derivativeAlpha = alpha(1.0f, dt);
             velocityX += derivativeAlpha * (rawVelocityX - velocityX);
             velocityY += derivativeAlpha * (rawVelocityY - velocityY);
@@ -198,11 +255,51 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             filtered.y += Math.round(alphaY * (raw.y - filtered.y));
             previousRaw = copy(raw);
             lastAt = now;
+            noteMotion(rawStepX, rawStepY, now);
 
             double speed = Math.sqrt((double) velocityX * velocityX
                     + (double) velocityY * velocityY);
             float predictionSeconds = speed >= 90.0 ? 0.075f : 0.0f;
             return predictedPoint(predictionSeconds);
+        }
+
+        private void noteMotion(int dx, int dy, long now) {
+            if ((long) dx * dx + (long) dy * dy < 400L) {
+                clearMotionHistory();
+                return;
+            }
+            if (coherentMotionSamples > 0 && lastMotionAt > 0L
+                    && now - lastMotionAt <= 450L
+                    && isCoherentMotion(lastMotionDx, lastMotionDy, dx, dy)) {
+                coherentMotionSamples = Math.min(3, coherentMotionSamples + 1);
+            } else {
+                coherentMotionSamples = 1;
+                coherentMotionAt = 0L;
+            }
+            lastMotionDx = dx;
+            lastMotionDy = dy;
+            lastMotionAt = now;
+            if (coherentMotionSamples >= 2) coherentMotionAt = now;
+        }
+
+        private static boolean isCoherentMotion(int firstX, int firstY, int nextX, int nextY) {
+            double firstLengthSquared = (double) firstX * firstX + (double) firstY * firstY;
+            double nextLengthSquared = (double) nextX * nextX + (double) nextY * nextY;
+            // Ignore tiny coordinate noise and implausible one-sample explosions.
+            if (firstLengthSquared < 400.0 || nextLengthSquared < 400.0) return false;
+            double dot = (double) firstX * nextX + (double) firstY * nextY;
+            if (dot <= 0.0) return false;
+            double cosine = dot / Math.sqrt(firstLengthSquared * nextLengthSquared);
+            if (cosine < 0.60) return false;
+            double ratio = nextLengthSquared / firstLengthSquared;
+            return ratio >= 0.04 && ratio <= 25.0;
+        }
+
+        private void clearMotionHistory() {
+            lastMotionDx = lastMotionDy = 0;
+            coherentMotionSamples = 0;
+            lastMotionAt = 0L;
+            coherentMotionAt = 0L;
         }
 
         private Point predictedPoint(float seconds) {
@@ -230,6 +327,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             filtered = null;
             previousRaw = null;
             pendingJump = null;
+            pendingJumpDx = pendingJumpDy = 0;
+            clearMotionHistory();
             velocityX = velocityY = 0.0f;
             lastAt = 0L;
         }
