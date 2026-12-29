@@ -16,6 +16,8 @@ This document tracks the latency/tracking work separately from the stable `main`
 - Added nearest-face association using face-rectangle IoU when Sony changes FaceInfo IDs. When SUBJECT LOCK is enabled, a geometrically continuous face can inherit the lock under an IoU threshold of 0.25.
 - Added a single latest-desired magnification target slot. While a native request is in flight, newer eye targets replace the pending target. After the callback, a new native command is issued only when the latest target exceeds the existing sensitivity-dependent deadband.
 - Added a coalesced-target count to the magnification performance summary.
+- Updated the eye-coordinate jump guard to distinguish isolated spikes from sustained directional movement. A pan is accepted after two directionally consistent samples, then followed for a short 450 ms motion window while direction remains consistent; large unrelated jumps still require confirmation.
+- Added opt-in performance counters for large eye-coordinate jumps held by the guard and coherent-pan recoveries.
 - Preserved the native callback watchdog and its single bounded retry. The retry prefers the newest coalesced target when one exists.
 
 ## Already present before this upgrade
@@ -51,7 +53,7 @@ These items remain open; do not describe them as completed:
 
 Build success does not validate Sony firmware behaviour. On an original ILCE-7 running firmware 3.20, test:
 
-1. AUTO mode: initial acquisition, slow eye movement, fast movement, camera pan, subject stationary, and eye landmark loss/reacquisition.
+1. AUTO mode: initial acquisition, slow eye movement, fast movement, slow and fast camera pans, abrupt pan direction reversal, subject stationary, isolated landmark spikes, and eye landmark loss/reacquisition. Confirm that coherent pans are followed while isolated spikes remain rejected.
 2. HALF-PRESS ONLY: S1 down/up, press while an eye is already detected, press while no target is available, and repeated short presses.
 3. Magnification: callback success, callback timeout/retry, small movements inside the deadband, large movements while a request is pending, and explicit stop.
 4. Subject changes: one person, two people crossing, face ID changes, temporary occlusion, and SUBJECT LOCK both OFF and ON. Verify that IoU association does not transfer a lock to the wrong person; the 0.25 threshold may need tuning.
