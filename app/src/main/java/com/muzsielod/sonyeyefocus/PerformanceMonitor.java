@@ -18,6 +18,8 @@ final class PerformanceMonitor {
     private static long overlayDrawCount;
     private static long faceDeliveryToDrawTotalMs;
     private static long faceDeliveryToDrawMaxMs;
+    private static long eyeJumpGuarded;
+    private static long eyePanRecoveries;
 
     private static long androidPreviewFrames;
     private static long androidPreviewFirstAt;
@@ -61,6 +63,7 @@ final class PerformanceMonitor {
         faceDeliveryToProcessCount = faceDeliveryToProcessTotalMs = faceDeliveryToProcessMaxMs = 0L;
         faceDeliveryToFilterCount = faceDeliveryToFilterTotalMs = faceDeliveryToFilterMaxMs = 0L;
         overlayDrawCount = faceDeliveryToDrawTotalMs = faceDeliveryToDrawMaxMs = 0L;
+        eyeJumpGuarded = eyePanRecoveries = 0L;
         androidPreviewFrames = androidPreviewFirstAt = androidPreviewLastAt = 0L;
         sonyPreviewFrames = sonyPreviewFirstAt = sonyPreviewLastAt = 0L;
         sharpnessCalculations = sharpnessTotalMs = sharpnessMaxMs = 0L;
@@ -109,6 +112,14 @@ final class PerformanceMonitor {
         overlayDrawCount++;
         faceDeliveryToDrawTotalMs += latency;
         faceDeliveryToDrawMaxMs = Math.max(faceDeliveryToDrawMaxMs, latency);
+    }
+
+    static synchronized void recordEyeJumpGuarded() {
+        eyeJumpGuarded++;
+    }
+
+    static synchronized void recordEyePanRecovery() {
+        eyePanRecoveries++;
     }
 
     static synchronized void recordFaceProcessed(long durationMs) {
@@ -209,6 +220,9 @@ final class PerformanceMonitor {
                 .append(faceDeliveryToFilterMaxMs).append(" ms; delivery->draw avg/max ")
                 .append(avg(faceDeliveryToDrawTotalMs, overlayDrawCount)).append("/")
                 .append(faceDeliveryToDrawMaxMs).append(" ms (draw samples ").append(overlayDrawCount).append(")\n");
+        text.append("Eye motion guard: ").append(eyeJumpGuarded)
+                .append(" large jumps held, ").append(eyePanRecoveries)
+                .append(" coherent-pan recoveries\n");
         text.append("Preview frames: Android ").append(androidPreviewFrames)
                 .append(" (").append(rate(androidPreviewFrames, androidPreviewFirstAt,
                         androidPreviewLastAt)).append("/s), Sony ")
