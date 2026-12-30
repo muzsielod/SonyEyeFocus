@@ -1,8 +1,8 @@
 # Live View UI and face-bounded eye-marker update
 
 Build identity:
-- Version name: `0.9.48-eye-marker-stickiness`
-- Version code: `59`
+- Version name: `0.9.49-padded-eye-envelope`
+- Version code: `60`
 - Base: `recovery/known-good-tracking` (the runtime source from the previously tested 0.9.41 recovery build)
 
 ## UI change
@@ -25,24 +25,26 @@ The strip is half-height (27 dp). Each of the four equal fields places its short
 
 Unsupported listener callbacks are caught independently; one unavailable callback should not prevent the remaining exposure fields or the live view from working. Fields remain as `--` until the camera supplies a valid value. ISO is shown as `AUTO` when the camera reports a non-numeric/automatic value.
 
-## Face-relative eye tracking and stickiness
+## Face-relative smoothing and shared eye-marker envelope
 
-The selected Sony `FaceInfo.rect` is used as the overlay's drawing clip. Sony eye landmarks remain in the supplied native coordinate axes; no Android `CameraInfo` rotation or mirror is inferred for the vendor-managed `CameraEx` preview.
+Version 0.9.49 aligns the eye-point validity gate and overlay clipping to the same padded rectangle:
 
-- Raw eye landmarks are normalized and passed through a 15% padded face-rectangle validity gate. Points clearly outside the selected face are rejected, but valid landmarks just outside a tight or jittering rectangle are not snapped to its edge.
-- Each eye is converted to a normalized position relative to the current face rectangle, smoothed with the existing One Euro filter, and mapped back through the current rectangle. The existing sensitivity coefficients and spike-confirmation threshold are unchanged.
-- The marker centre stays on the filtered eye coordinate. The overlay clips drawing to the selected `FaceInfo.rect` rather than translating the centre to an inset boundary. No bracket pixels are drawn outside the face rectangle; a bracket can be partially clipped when the eye is close to an edge.
-- Marker size is still reduced for very small faces so useful portions of the bracket remain visible.
-- Each eye's last valid face-relative position is held for up to 300 ms during a temporary landmark dropout. The held point is not extrapolated while missing; the filter resets if the gap continues.
-- Face rectangles preserve valid edges beyond the nominal -1000..1000 range. Unsupported/out-of-range eye-landmark metadata is rejected. Missing valid face bounds still suppress the overlay.
+- Builds one shared envelope by expanding the selected `FaceInfo.rect` by 15% of its width and height on every side. `gatePointToFace()` uses that helper to accept/reject each raw eye landmark, and `updateEyeOverlay()` passes the exact same padded rectangle to the overlay for clipping.
+- Keeps the marker centre at the filtered Sony eye coordinate. It does not translate the centre toward the face-box edge.
+- Shrinks each bracket as its centre approaches the padded envelope boundary, keeping the marker recognisable near the edge. A 9 dp floor is used; any remaining overflow is clipped by the same padded envelope.
+- Lowers the point-equivalence threshold from 3 to 2 normalized units so two close eye landmarks are less likely to be treated as identical.
+- Suppresses velocity prediction when the predicted face-relative point would leave the +/-1300 range accepted by the 15% gate. It holds the last filtered point instead of allowing a one-frame overshoot.
+- Retains the 300 ms per-eye missing-landmark grace period and the existing face-relative One Euro filter, sensitivity coefficients, spike-confirmation threshold, face-selection rules, and Sony detection pipeline.
 
-These changes target edge-pinning and brief marker disappearance/re-snap. They do not claim to improve Sony's underlying eye-landmark detector; physical A7 testing is required to assess the actual callback behaviour.
+The padded envelope means a bracket may extend slightly beyond the raw Sony face rectangle, but never beyond the shared 15% tracking envelope. This deliberate tolerance keeps landmarks near a tight or jittering Sony rectangle visible without snapping their centres to the edge.
+
+Face-rectangle EMA smoothing is not enabled yet. It could add lag during real subject movement; first measure how often Sony's raw eye landmarks fall outside its face rectangle and how much the rectangle jitters.
 
 ## Physical A7 validation
 
 On the original ILCE-7 with firmware 3.20, verify:
 1. The preview and eye brackets remain visible and aligned above the exposure strip.
-2. During subject movement, changes in distance, blinks and partial turns, verify that bracket centres stay on the eyes while all visible bracket pixels remain clipped to the selected face rectangle. Brief eye-landmark dropouts should hold the last position for up to 300 ms before the marker disappears.
+2. During subject movement, changes in distance, blinks and partial turns, verify that bracket centres stay on the eyes and visible bracket pixels remain inside the shared 15% padded face envelope. Check that brackets shrink near the envelope edge and that brief eye-landmark dropouts hold the last position for up to 300 ms.
 3. The 27 dp bottom strip is completely outside the preview image; all four labels and values fit on one line without covering the subject.
 4. Shutter speed and aperture update when scene brightness or exposure mode changes.
 5. ISO updates in AUTO ISO and manual ISO modes.

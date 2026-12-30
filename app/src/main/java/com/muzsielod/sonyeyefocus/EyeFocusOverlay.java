@@ -66,7 +66,7 @@ final class EyeFocusOverlay extends View {
     }
 
     private static boolean samePoint(Point a, Point b) {
-        return a != null && b != null && Math.abs(a.x - b.x) < 3 && Math.abs(a.y - b.y) < 3;
+        return a != null && b != null && Math.abs(a.x - b.x) < 2 && Math.abs(a.y - b.y) < 2;
     }
 
     private float mapX(int x) {
@@ -97,40 +97,65 @@ final class EyeFocusOverlay extends View {
         // FaceInfo. Keep their axes unchanged: an Android CameraInfo rotation
         // can disagree with the CameraEx preview path and swap the eyes
         // vertically relative to the camera's native face-detection frame.
-        float markerSize = 21.0f * density;
+        // faceBounds is the same 15% padded rectangle used by the point gate.
         float faceLeft = mapX(faceBounds.left);
         float faceTop = mapY(faceBounds.top);
         float faceRight = mapX(faceBounds.right);
         float faceBottom = mapY(faceBounds.bottom);
 
+        float markerSize = 21.0f * density;
         float availableSize = Math.min(faceRight - faceLeft,
                 faceBottom - faceTop) - 3.0f * density;
         if (availableSize <= 0.0f) return;
-        markerSize = Math.min(markerSize, availableSize);
+        markerSize = Math.min(markerSize, Math.max(9.0f * density, availableSize));
 
-        // Clip the drawing rather than translating the eye centre to the face
-        // border. The visible bracket stays within the native face rectangle,
-        // while its centre remains anchored to Sony's reported eye coordinate.
+        // Use the exact padded gate rectangle for clipping. Marker centres remain
+        // anchored to Sony's filtered eye coordinates; no edge translation occurs.
         int saveCount = canvas.save();
         canvas.clipRect(faceLeft, faceTop, faceRight, faceBottom);
         try {
             if (leftEye != null && !samePoint(leftEye, selectedEye)) {
-                drawEye(canvas, mapX(leftEye.x), mapY(leftEye.y), markerSize,
-                        false, leftAvailable, leftGood);
+                drawEyeNearFaceEdge(canvas, leftEye, markerSize, false,
+                        leftAvailable, leftGood, faceLeft, faceTop, faceRight, faceBottom);
             }
             if (rightEye != null && !samePoint(rightEye, selectedEye)) {
-                drawEye(canvas, mapX(rightEye.x), mapY(rightEye.y), markerSize,
-                        false, rightAvailable, rightGood);
+                drawEyeNearFaceEdge(canvas, rightEye, markerSize, false,
+                        rightAvailable, rightGood, faceLeft, faceTop, faceRight, faceBottom);
             }
 
             boolean selectedIsLeft = samePoint(selectedEye, leftEye);
             boolean hasScore = selectedIsLeft ? leftAvailable : rightAvailable;
             boolean isSharp = selectedIsLeft ? leftGood : rightGood;
-            drawEye(canvas, mapX(selectedEye.x), mapY(selectedEye.y), markerSize,
-                    true, selectedAvailable || hasScore, selectedGood || isSharp);
+            drawEyeNearFaceEdge(canvas, selectedEye, markerSize, true,
+                    selectedAvailable || hasScore, selectedGood || isSharp,
+                    faceLeft, faceTop, faceRight, faceBottom);
         } finally {
             canvas.restoreToCount(saveCount);
         }
+    }
+
+    /**
+     * Preserve the measured eye centre while shrinking the bracket near the clip
+     * boundary. A 9 dp floor keeps the marker legible; any remaining overflow is
+     * clipped by the shared padded face envelope.
+     */
+    private void drawEyeNearFaceEdge(Canvas canvas, Point eye, float preferredSize,
+                                     boolean selected, boolean hasScore, boolean isSharp,
+                                     float faceLeft, float faceTop,
+                                     float faceRight, float faceBottom) {
+        if (eye == null) return;
+        float x = mapX(eye.x);
+        float y = mapY(eye.y);
+        if (x < faceLeft || x > faceRight || y < faceTop || y > faceBottom) return;
+
+        float stroke = (selected ? 2.2f : 1.5f) * density;
+        float footprint = Math.max(stroke, 3.0f * density);
+        float availableHalf = Math.min(Math.min(x - faceLeft, faceRight - x),
+                Math.min(y - faceTop, faceBottom - y));
+        float fitSize = availableHalf * 2.0f - footprint;
+        float minimumSize = 9.0f * density;
+        float size = Math.min(preferredSize, Math.max(minimumSize, fitSize));
+        drawEye(canvas, x, y, size, selected, hasScore, isSharp);
     }
 
     private void drawEye(Canvas canvas, float x, float y, float size,

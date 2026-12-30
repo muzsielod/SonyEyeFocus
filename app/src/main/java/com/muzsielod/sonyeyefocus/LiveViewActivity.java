@@ -243,9 +243,17 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             // The filter works in face-relative coordinates. The input gate
             // permits a 15% face-box margin, so retain that range here instead
             // of incorrectly pinning a prediction to +/-1000.
+            int predictedX = Math.round(filtered.x + offsetX);
+            int predictedY = Math.round(filtered.y + offsetY);
+            // Do not extrapolate beyond the 15% padded face gate. Returning the
+            // last filtered point avoids a one-frame edge stall followed by a snap.
+            if (predictedX < -1300 || predictedX > 1300
+                    || predictedY < -1300 || predictedY > 1300) {
+                return copy(filtered);
+            }
             return new Point(
-                    EyeFocusSettings.clamp(Math.round(filtered.x + offsetX), -1500, 1500),
-                    EyeFocusSettings.clamp(Math.round(filtered.y + offsetY), -1500, 1500));
+                    EyeFocusSettings.clamp(predictedX, -1500, 1500),
+                    EyeFocusSettings.clamp(predictedY, -1500, 1500));
         }
 
         private static float alpha(float cutoff, float dt) {
@@ -485,6 +493,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private long lastSharpnessSampleAt;
     private long lastSharpnessUiAt;
     private static final long EYE_OVERLAY_STALE_MS = 600L;
+    // One shared tolerance envelope is used by eye-point gating and overlay clipping.
+    private static final float FACE_EYE_GATE_PADDING_RATIO = 0.15f;
     // Bridge brief gaps in Sony eye metadata without keeping a stale face target indefinitely.
     private static final long FACE_CENTER_TARGET_MAX_AGE_MS = 2200L;
     private int eyeLossHoldSeconds = 4;
@@ -1924,15 +1934,24 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         return new Rect(source);
     }
 
-    private static Point gatePointToFace(Point point, Rect bounds) {
-        if (point == null || bounds == null
-                || bounds.width() <= 0 || bounds.height() <= 0) return point;
-        int padX = Math.max(1, Math.round(bounds.width() * 0.15f));
-        int padY = Math.max(1, Math.round(bounds.height() * 0.15f));
-        if (point.x < bounds.left - padX || point.x > bounds.right + padX
-                || point.y < bounds.top - padY || point.y > bounds.bottom + padY) {
+    private static Rect paddedFaceBounds(Rect bounds) {
+        if (bounds == null || bounds.right <= bounds.left || bounds.bottom <= bounds.top) {
             return null;
         }
+        int padX = Math.max(1,
+                Math.round(bounds.width() * FACE_EYE_GATE_PADDING_RATIO));
+        int padY = Math.max(1,
+                Math.round(bounds.height() * FACE_EYE_GATE_PADDING_RATIO));
+        return new Rect(bounds.left - padX, bounds.top - padY,
+                bounds.right + padX, bounds.bottom + padY);
+    }
+
+    private static Point gatePointToFace(Point point, Rect bounds) {
+        if (point == null || bounds == null) return point;
+        Rect gate = paddedFaceBounds(bounds);
+        if (gate == null) return null;
+        if (point.x < gate.left || point.x > gate.right
+                || point.y < gate.top || point.y > gate.bottom) return null;
         return point;
     }
 
@@ -2417,7 +2436,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private void updateEyeOverlay() {
         if (eyeOverlay != null) {
             SharpnessMeter selected = selectedSharpnessMeter();
-            eyeOverlay.setTargets(leftEyePoint, rightEyePoint, currentEye, trackedFaceBounds, magnified,
+            eyeOverlay.setTargets(leftEyePoint, rightEyePoint, currentEye,
+                    paddedFaceBounds(trackedFaceBounds), magnified,
                     false, magnifierX, magnifierY, magnificationFactor,
                     leftSharpness.available, leftSharpness.good, leftSharpness.score,
                     rightSharpness.available, rightSharpness.good, rightSharpness.score,
