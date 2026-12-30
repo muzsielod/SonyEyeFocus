@@ -8,8 +8,8 @@ android {
         applicationId "com.muzsielod.sonyeyefocus"
         minSdkVersion 10
         targetSdkVersion 10
-        versionCode 56
-        versionName "0.9.45-face-bounded-eye-markers"
+        versionCode 57
+        versionName "0.9.46-face-relative-tracking"
     }
 
     compileOptions {
