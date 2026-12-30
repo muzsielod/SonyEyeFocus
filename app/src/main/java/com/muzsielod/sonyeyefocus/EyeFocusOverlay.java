@@ -103,55 +103,34 @@ final class EyeFocusOverlay extends View {
         float faceRight = mapX(faceBounds.right);
         float faceBottom = mapY(faceBounds.bottom);
 
-        if (leftEye != null && !samePoint(leftEye, selectedEye)) {
-            drawEyeInsideFace(canvas, leftEye, markerSize, false,
-                    leftAvailable, leftGood, faceLeft, faceTop, faceRight, faceBottom);
-        }
-        if (rightEye != null && !samePoint(rightEye, selectedEye)) {
-            drawEyeInsideFace(canvas, rightEye, markerSize, false,
-                    rightAvailable, rightGood, faceLeft, faceTop, faceRight, faceBottom);
-        }
-
-        boolean selectedIsLeft = samePoint(selectedEye, leftEye);
-        boolean hasScore = selectedIsLeft ? leftAvailable : rightAvailable;
-        boolean isSharp = selectedIsLeft ? leftGood : rightGood;
-        drawEyeInsideFace(canvas, selectedEye, markerSize, true,
-                selectedAvailable || hasScore, selectedGood || isSharp,
-                faceLeft, faceTop, faceRight, faceBottom);
-    }
-
-    /**
-     * Clamp the whole bracket, including its stroke, to the current face rectangle.
-     * If the face is small in the preview, shrink the bracket rather than letting
-     * it spill across the face boundary.
-     */
-    private void drawEyeInsideFace(Canvas canvas, Point eye, float preferredSize,
-                                   boolean selected, boolean hasScore, boolean isSharp,
-                                   float faceLeft, float faceTop,
-                                   float faceRight, float faceBottom) {
-        float stroke = (selected ? 2.2f : 1.5f) * density;
-        // The centre dot also occupies space, so include its radius when
-        // calculating the maximum marker footprint.
-        float minimumFootprint = Math.max(stroke, 3.0f * density);
         float availableSize = Math.min(faceRight - faceLeft,
-                faceBottom - faceTop) - minimumFootprint;
+                faceBottom - faceTop) - 3.0f * density;
         if (availableSize <= 0.0f) return;
+        markerSize = Math.min(markerSize, availableSize);
 
-        float size = Math.min(preferredSize, availableSize);
-        float inset = Math.max((size + stroke) * 0.5f, 1.5f * density);
-        float minX = faceLeft + inset;
-        float maxX = faceRight - inset;
-        float minY = faceTop + inset;
-        float maxY = faceBottom - inset;
-        if (minX > maxX || minY > maxY) return;
+        // Clip the drawing rather than translating the eye centre to the face
+        // border. The visible bracket stays within the native face rectangle,
+        // while its centre remains anchored to Sony's reported eye coordinate.
+        int saveCount = canvas.save();
+        canvas.clipRect(faceLeft, faceTop, faceRight, faceBottom);
+        try {
+            if (leftEye != null && !samePoint(leftEye, selectedEye)) {
+                drawEye(canvas, mapX(leftEye.x), mapY(leftEye.y), markerSize,
+                        false, leftAvailable, leftGood);
+            }
+            if (rightEye != null && !samePoint(rightEye, selectedEye)) {
+                drawEye(canvas, mapX(rightEye.x), mapY(rightEye.y), markerSize,
+                        false, rightAvailable, rightGood);
+            }
 
-        float x = clamp(mapX(eye.x), minX, maxX);
-        float y = clamp(mapY(eye.y), minY, maxY);
-        drawEye(canvas, x, y, size, selected, hasScore, isSharp);
-    }
-
-    private static float clamp(float value, float minimum, float maximum) {
-        return Math.max(minimum, Math.min(maximum, value));
+            boolean selectedIsLeft = samePoint(selectedEye, leftEye);
+            boolean hasScore = selectedIsLeft ? leftAvailable : rightAvailable;
+            boolean isSharp = selectedIsLeft ? leftGood : rightGood;
+            drawEye(canvas, mapX(selectedEye.x), mapY(selectedEye.y), markerSize,
+                    true, selectedAvailable || hasScore, selectedGood || isSharp);
+        } finally {
+            canvas.restoreToCount(saveCount);
+        }
     }
 
     private void drawEye(Canvas canvas, float x, float y, float size,

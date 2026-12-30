@@ -1,8 +1,8 @@
 # Live View UI and face-bounded eye-marker update
 
 Build identity:
-- Version name: `0.9.47-native-faceinfo-axes`
-- Version code: `58`
+- Version name: `0.9.48-eye-marker-stickiness`
+- Version code: `59`
 - Base: `recovery/known-good-tracking` (the runtime source from the previously tested 0.9.41 recovery build)
 
 ## UI change
@@ -37,23 +37,23 @@ The selected Sony `FaceInfo.rect` is normalized into the same -1000..1000 coordi
 
 The One Euro filter coefficients, sensitivity choices, face-selection rules, and Sony face-detection pipeline are unchanged. This is a geometric containment change, not a claim that the firmware's eye landmark detector itself has become more accurate.
 
-## Face-relative smoothing and FaceInfo coordinate alignment
+## Face-relative smoothing and eye-marker stickiness
 
-The physical ILCE-7 test of 0.9.46 showed the eye brackets outside the native face-detection frame and arranged vertically. Version 0.9.46 introduced a 90°/270° transform derived from Android `Camera.CameraInfo`. That transform did not match the Sony `CameraEx` preview path on the camera, so it has been removed.
+The 0.9.47 physical test restored the eye boxes to the native face-detection area. Version 0.9.48 makes two targeted stickiness changes without changing the FaceInfo coordinate axes:
 
-- Passes the Sony `FaceInfo.rect`, `leftEye`, and `rightEye` coordinates through without an additional rotation or mirror. The overlay uses the same axes for the face rectangle and both eye landmarks, preserving their relative geometry.
-- Does not infer the preview orientation from Android `CameraInfo`. The app does not set `Camera.setDisplayOrientation()`, and the legacy camera metadata alone does not establish the transform used by Sony's vendor-managed preview.
-- Preserves valid face-rectangle edges beyond the nominal -1000..1000 range; eye-landmark values outside that range are still rejected as unsupported metadata.
-- Converts each eye landmark to normalized coordinates relative to the current face rectangle, applies the existing One Euro filter in that face-relative space, and maps the result back through the current rectangle.
-- Keeps the full rendered bracket footprint—including stroke and centre dot—inside the mapped `FaceInfo.rect`.
+- Keeps the marker centre at the filtered Sony eye coordinate. It no longer clamps the centre inward to a face-rectangle inset. Instead, the canvas is clipped to the selected `FaceInfo.rect`, so no bracket pixels are drawn outside that rectangle. Brackets naturally become partially clipped if a real eye lies close to the face-box boundary; their centres are not displaced to the border.
+- Removes hard clamping of raw and filtered eye points to the tight face rectangle. A 15% padded validity gate rejects points that are clearly unrelated to the selected face, while preserving valid landmarks just outside a jittering/tight rectangle.
+- Continues to convert each eye landmark to normalized coordinates relative to the current face rectangle, apply the existing One Euro filter, and map the result back through the current rectangle.
+- Retains the last valid face-relative eye point for up to 300 ms when Sony temporarily omits that landmark. The held point is not extrapolated during the dropout; the filter resets if the gap continues.
+- Keeps the 0.9.47 native-axis alignment, existing sensitivity coefficients, spike-confirmation threshold, face-selection rules, magnification logic and Sony detection pipeline unchanged.
 
-This removes the unverified axis swap. Physical validation is still required to confirm that the raw Sony metadata axes now align with the native A7 face frame across subject movement and distance changes.
+This is intended to remove the edge-pinning effect and reduce brief marker disappearance/re-snap during blinks or transient metadata gaps. Physical validation is still required to assess the actual Sony callback cadence and perceived tracking response.
 
 ## Physical A7 validation
 
 On the original ILCE-7 with firmware 3.20, verify:
 1. The preview and eye brackets remain visible and aligned above the exposure strip.
-2. During subject movement, changes in distance, blinks and partial turns, verify that both complete eye brackets remain inside the selected face rectangle; verify that brackets shrink rather than cross its border when the face gets small.
+2. During subject movement, changes in distance, blinks and partial turns, verify that bracket centres stay on the eyes while all visible bracket pixels remain clipped to the selected face rectangle. Brief eye-landmark dropouts should hold the last position for up to 300 ms before the marker disappears.
 3. The 27 dp bottom strip is completely outside the preview image; all four labels and values fit on one line without covering the subject.
 4. Shutter speed and aperture update when scene brightness or exposure mode changes.
 5. ISO updates in AUTO ISO and manual ISO modes.
@@ -62,11 +62,11 @@ On the original ILCE-7 with firmware 3.20, verify:
 8. Still capture, continuous shooting, playback return, and live-view resume continue to work.
 9. In Live View, one short DELETE press returns to the application settings. A second short press within one second (whether received before or after the settings screen resumes) opens the exit confirmation. Selecting YES closes the app task, while NO leaves the app open.
 
-The preview region is now shorter only by the compact 27 dp bottom strip. Confirm the camera's displayed framing and marker alignment physically; CI compilation cannot validate the camera's surface scaling or Sony listener delivery.
+The preview region is now shorter only by the compact 27 dp bottom strip. Confirm the camera's displayed framing and marker alignment physically; CI compilation cannot validate the camera's surface scaling, Sony listener delivery, or the real-world stickiness improvement.
 
 ## Scope
 
-This branch is based on the known-good recovery source. It does not include the experimental pan-recovery filter from PR #11 and does not change the eye filter, face-selection, magnification, camera face-detection, or shutter algorithms.
+This branch is based on the known-good recovery source. It does not include the experimental pan-recovery filter from PR #11. The eye filter gains only a 300 ms missing-landmark grace period; sensitivity and spike-confirmation settings, face-selection, magnification, camera face-detection, and shutter algorithms remain unchanged.
 
 A short DELETE press in Live View returns to the application settings. The process-wide double-press timestamp is retained across the Live View-to-settings activity transition, so a second press within one second still opens the exit confirmation. Confirmed exit closes the task on Android API 16+ and retains a parent-activity fallback for older runtimes.
 

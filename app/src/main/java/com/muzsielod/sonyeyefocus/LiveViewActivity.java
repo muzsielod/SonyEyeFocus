@@ -116,18 +116,34 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
      * delivery and drawing without extrapolating stationary eyes.
      */
     private static final class EyePointFilter {
+        private static final long MISSING_EYE_GRACE_MS = 300L;
         private Point filtered;
         private Point previousRaw;
         private Point pendingJump;
         private float velocityX;
         private float velocityY;
         private long lastAt;
+        private long missingSince;
 
         synchronized Point update(Point raw, long now, float sensitivityAlpha) {
             if (raw == null) {
-                reset();
+                if (filtered == null) return null;
+                if (missingSince == 0L) missingSince = now;
+                if (now - missingSince <= MISSING_EYE_GRACE_MS) {
+                    // Hold the most recent relative eye position briefly through
+                    // blinks/vendor metadata gaps. Do not extrapolate while blind.
+                    return copy(filtered);
+                }
+                // Expire once after the grace window; keep missingSince set so
+                // repeated null callbacks do not restart the hold interval.
+                filtered = null;
+                previousRaw = null;
+                pendingJump = null;
+                velocityX = velocityY = 0.0f;
+                lastAt = 0L;
                 return null;
             }
+            missingSince = 0L;
             // This filter operates in face-relative coordinates (-1000..1000),
             // not absolute preview coordinates. The current face rectangle is
             // applied after filtering, so the eye follows face translation/scale
@@ -223,9 +239,12 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 offsetX *= scale;
                 offsetY *= scale;
             }
+            // The filter works in face-relative coordinates. The input gate
+            // permits a 15% face-box margin, so retain that range here instead
+            // of incorrectly pinning a prediction to +/-1000.
             return new Point(
-                    EyeFocusSettings.clamp(Math.round(filtered.x + offsetX), -1000, 1000),
-                    EyeFocusSettings.clamp(Math.round(filtered.y + offsetY), -1000, 1000));
+                    EyeFocusSettings.clamp(Math.round(filtered.x + offsetX), -1500, 1500),
+                    EyeFocusSettings.clamp(Math.round(filtered.y + offsetY), -1500, 1500));
         }
 
         private static float alpha(float cutoff, float dt) {
@@ -240,6 +259,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             pendingJump = null;
             velocityX = velocityY = 0.0f;
             lastAt = 0L;
+            missingSince = 0L;
         }
 
         private static Point copy(Point point) {
@@ -1754,18 +1774,19 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         // Smooth each eye relative to the moving face rectangle. This removes
         // the absolute-coordinate lag that used to leave filtered eyes behind
         // while the face box translated or changed size.
-        Point rawLeft = clampPointToFace(normalizePoint(best.leftEye), trackedFaceBounds);
-        Point rawRight = clampPointToFace(normalizePoint(best.rightEye), trackedFaceBounds);
+        // Do not snap real eye landmarks to the current face-box edge. Use a
+        // loose 15% padded gate to reject unrelated points, then preserve the
+        // original point through face-relative filtering.
+        Point rawLeft = gatePointToFace(normalizePoint(best.leftEye), trackedFaceBounds);
+        Point rawRight = gatePointToFace(normalizePoint(best.rightEye), trackedFaceBounds);
         Point relativeLeft = toFaceRelative(rawLeft, trackedFaceBounds);
         Point relativeRight = toFaceRelative(rawRight, trackedFaceBounds);
         float alpha = sensitivity == EyeFocusSettings.SENS_LOW ? 0.24f
                 : (sensitivity == EyeFocusSettings.SENS_HIGH ? 0.58f : 0.40f);
-        Point filteredLeft = clampPointToFace(
-                fromFaceRelative(leftEyeFilter.update(relativeLeft, now, alpha), trackedFaceBounds),
-                trackedFaceBounds);
-        Point filteredRight = clampPointToFace(
-                fromFaceRelative(rightEyeFilter.update(relativeRight, now, alpha), trackedFaceBounds),
-                trackedFaceBounds);
+        Point filteredLeft = fromFaceRelative(
+                leftEyeFilter.update(relativeLeft, now, alpha), trackedFaceBounds);
+        Point filteredRight = fromFaceRelative(
+                rightEyeFilter.update(relativeRight, now, alpha), trackedFaceBounds);
         if (AppLog.isLoggingEnabled()) {
             PerformanceMonitor.recordFaceDeliveryToFilter(SystemClock.uptimeMillis(), latestFaceInfoDeliveredAt);
         }
@@ -1902,11 +1923,16 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         return new Rect(source);
     }
 
-    private static Point clampPointToFace(Point point, Rect bounds) {
-        if (point == null || bounds == null) return point;
-        return new Point(
-                EyeFocusSettings.clamp(point.x, bounds.left, bounds.right),
-                EyeFocusSettings.clamp(point.y, bounds.top, bounds.bottom));
+    private static Point gatePointToFace(Point point, Rect bounds) {
+        if (point == null || bounds == null
+                || bounds.width() <= 0 || bounds.height() <= 0) return point;
+        int padX = Math.max(1, Math.round(bounds.width() * 0.15f));
+        int padY = Math.max(1, Math.round(bounds.height() * 0.15f));
+        if (point.x < bounds.left - padX || point.x > bounds.right + padX
+                || point.y < bounds.top - padY || point.y > bounds.bottom + padY) {
+            return null;
+        }
+        return point;
     }
 
     private Point normalizePoint(Point source) {
@@ -1925,8 +1951,10 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         }
         int x = Math.round((point.x - bounds.centerX()) * 2000.0f / bounds.width());
         int y = Math.round((point.y - bounds.centerY()) * 2000.0f / bounds.height());
-        return new Point(EyeFocusSettings.clamp(x, -1000, 1000),
-                EyeFocusSettings.clamp(y, -1000, 1000));
+        // The loose input gate allows an eye to lie just beyond a tight
+        // FaceInfo rectangle; preserve that offset instead of snapping it.
+        return new Point(EyeFocusSettings.clamp(x, -1500, 1500),
+                EyeFocusSettings.clamp(y, -1500, 1500));
     }
 
     private Point fromFaceRelative(Point relative, Rect bounds) {
@@ -1936,7 +1964,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         }
         int x = bounds.centerX() + Math.round(relative.x * bounds.width() / 2000.0f);
         int y = bounds.centerY() + Math.round(relative.y * bounds.height() / 2000.0f);
-        return clampPointToFace(new Point(x, y), bounds);
+        return new Point(x, y);
     }
 
     private void capture() {
