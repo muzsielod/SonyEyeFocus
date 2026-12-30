@@ -2429,8 +2429,6 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private void updateEyeOverlay() {
         if (eyeOverlay != null) {
             SharpnessMeter selected = selectedSharpnessMeter();
-            eyeOverlay.setSensorToDisplayTransform(
-                    faceDisplayOrientation, faceMetadataMirror);
             eyeOverlay.setTargets(leftEyePoint, rightEyePoint, currentEye, trackedFaceBounds, magnified,
                     false, magnifierX, magnifierY, magnificationFactor,
                     leftSharpness.available, leftSharpness.good, leftSharpness.score,
