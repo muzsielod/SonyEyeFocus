@@ -3135,10 +3135,13 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         exitConfirmationShowing = true;
         AppExit.confirmExit(this, new Runnable() {
             public void run() {
-                AppLog.stopSession(LiveViewActivity.this);
+                try {
+                    AppLog.stopSession(LiveViewActivity.this);
+                } catch (Throwable ignored) {
+                    // A diagnostic flush failure must not cancel an explicit exit request.
+                }
                 exitConfirmed = true;
-                AppExit.requestExitWhenMainResumes();
-                finish();
+                AppExit.exitApplication(LiveViewActivity.this);
             }
         }, new Runnable() {
             public void run() {
@@ -3207,6 +3210,11 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getAction() == KeyEvent.ACTION_DOWN
+                && !isKey(event, ScalarInput.ISV_KEY_DELETE, -1)
+                && !isKey(event, ScalarInput.ISV_KEY_SK2, -1)) {
+            AppExit.resetDeleteSequence();
+        }
         if (event.getAction() == KeyEvent.ACTION_DOWN
                 && isKey(event, ScalarInput.ISV_KEY_S2, KeyEvent.KEYCODE_CAMERA)) {
             noteAndroidFullShutterEvent("Android key-down");
@@ -3328,8 +3336,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     AppExit.resetDeleteSequence();
                 } else if (AppExit.registerDeletePress()) {
                     confirmExitFromLiveView();
-                } else {
-                    finish();
+                } else if (AppLog.isLoggingEnabled()) {
+                    AppLog.writeEvent(this,
+                            "First short DELETE press in Live View; waiting for second press to confirm exit");
                 }
             }
             return true;
