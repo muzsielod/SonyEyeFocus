@@ -1,8 +1,8 @@
 # Live View UI and face-bounded eye-marker update
 
 Build identity:
-- Version name: `0.9.50-stable-prediction-presentation`
-- Version code: `61`
+- Version name: `0.9.51-adaptive-prediction-subject-reset`
+- Version code: `62`
 - Base: `recovery/known-good-tracking` (the runtime source from the previously tested 0.9.41 recovery build)
 
 ## UI change
@@ -27,16 +27,17 @@ Unsupported listener callbacks are caught independently; one unavailable callbac
 
 ## Face-relative smoothing and shared eye-marker envelope
 
-Version 0.9.49 aligns the eye-point validity gate and overlay clipping to the same padded rectangle:
+Version 0.9.49 aligns the eye-point validity gate and overlay clipping to the same padded rectangle; version 0.9.51 refines subject reset and prediction timing:
 
 - Builds one shared envelope by expanding the selected `FaceInfo.rect` by 15% of its width and height on every side. `gatePointToFace()` uses that helper to accept/reject each raw eye landmark, and `updateEyeOverlay()` passes the exact same padded rectangle to the overlay for clipping.
 - Keeps the marker centre at the filtered Sony eye coordinate. It does not translate the centre toward the face-box edge.
 - Shrinks each bracket as its centre approaches the padded envelope boundary, keeping the marker recognisable near the edge. A 9 dp floor is used; any remaining overflow is clipped by the same padded envelope.
 - Lowers the point-equivalence threshold from 3 to 2 normalized units so two close eye landmarks are less likely to be treated as identical.
 - Suppresses velocity prediction when the predicted face-relative point would leave the +/-1300 range accepted by the 15% gate. It holds the last filtered point instead of allowing a one-frame overshoot.
-- Separates stable filtered eye coordinates from the short 75 ms predicted coordinates. Stable coordinates drive AUTO eye selection, sharpness sampling, and native magnification; prediction is used only to position the visible brackets.
+- Separates stable filtered eye coordinates from presentation-only predicted coordinates. Stable coordinates drive AUTO eye selection, sharpness sampling, and native magnification; prediction is used only to position the visible brackets. Its lead scales to 60% of the observed FaceInfo processing interval, capped at 120 ms (72 ms maximum prediction), and remains disabled below the existing motion-speed threshold.
 - Keeps the raw Sony face rectangle as the sole geometry for point gating, both directions of the face-relative transform, face-centre fallback, and face-ID/IoU association. It is not smoothed in the tracking path.
-- Resets the eye filters and sharpness history when a new FaceInfo ID has no geometric continuity with the previous raw rectangle (IoU below 0.25); an ID change with an overlapping rectangle retains tracking state.
+- Resets the eye filters and sharpness history when the FaceInfo ID changes, or either ID is unavailable, and the new raw rectangle has IoU below 0.25 with the previous one. This matches the existing subject-association boundary and preserves state across ID churn with geometric continuity.
+- Tracks the selected eye's side explicitly instead of relying on Point object identity when pairing the stable selection with its presentation-only prediction.
 - Quantises marker sizing in 2 dp increments, including near-edge fitting, to suppress residual visual breathing while keeping the clip bound tied to the current raw padded face rectangle.
 - Reuses an activity-side padded-rectangle scratch object; the overlay makes one defensive copy per target update.
 - Retains the 300 ms per-eye missing-landmark grace period and the existing face-relative One Euro filter, sensitivity coefficients, spike-confirmation threshold, face-selection rules, and Sony detection pipeline.

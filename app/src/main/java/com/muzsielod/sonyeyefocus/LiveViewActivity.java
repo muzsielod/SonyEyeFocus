@@ -237,7 +237,12 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
             double speed = Math.sqrt((double) velocityX * velocityX
                     + (double) velocityY * velocityY);
-            float predictionSeconds = speed >= 90.0 ? 0.075f : 0.0f;
+            // Estimate the presentation lead from the actual interval between
+            // processed FaceInfo samples. A busy callback stream needs less
+            // prediction than a sparse one; keep a hard 72 ms ceiling.
+            float sampleIntervalSeconds = Math.min(0.12f, elapsedMs / 1000.0f);
+            float predictionSeconds = speed >= 90.0
+                    ? sampleIntervalSeconds * 0.6f : 0.0f;
             predicted = predictedPoint(predictionSeconds);
             return copy(filtered);
         }
@@ -511,6 +516,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private int lastTrackedFaceRight;
     private int lastTrackedFaceBottom;
     private boolean autoSelectedLeft = true;
+    // Explicit side of the stable point returned by selectEye(), used to pair
+    // it with the corresponding presentation-only prediction.
+    private boolean selectedLeftSide = true;
     private boolean pendingAutoEyeSelectionLeft;
     private int pendingAutoEyeSelectionFrames;
     private final SharpnessMeter leftSharpness = new SharpnessMeter();
@@ -1788,12 +1796,17 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this, "Subject lock acquired: FaceInfo id=" + lockedSubjectFaceId);
         }
 
-        // Reset per-eye history only for a genuine subject change. Sony sometimes
-        // changes FaceInfo IDs while the same face remains geometrically continuous;
-        // retain the filters in that case, using the same raw-rectangle IoU threshold
-        // as the existing subject association logic.
-        if (lastTrackedFaceId >= 0 && best.id >= 0
-                && best.id != lastTrackedFaceId && faceRectIoU(best) < 0.25f) {
+        // Sony IDs can be unavailable (-1), so geometry must also detect
+        // transitions from/to an unknown ID. Keep the same 0.25 IoU boundary
+        // used by face association; a lower reset threshold could retain old
+        // filters for a face that association already considers a new subject.
+        boolean idChanged = lastTrackedFaceId >= 0 && best.id >= 0
+                && best.id != lastTrackedFaceId;
+        boolean idUnavailable = lastTrackedFaceId < 0 || best.id < 0;
+        float previousFaceIoU = hasLastTrackedFaceRect ? faceRectIoU(best) : 0.0f;
+        boolean subjectReplaced = (idChanged || idUnavailable)
+                && hasLastTrackedFaceRect && previousFaceIoU < 0.25f;
+        if (subjectReplaced) {
             leftEyeFilter.reset();
             rightEyeFilter.reset();
             leftEyePoint = rightEyePoint = null;
@@ -1803,14 +1816,16 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             leftSharpness.reset();
             rightSharpness.reset();
             autoSelectedLeft = true;
+            selectedLeftSide = true;
             pendingAutoEyeSelectionLeft = false;
             pendingAutoEyeSelectionFrames = 0;
             smoothedMagnificationEye = null;
             lastEyeSeenAt = 0L;
             lastEyeX = lastEyeY = Integer.MIN_VALUE;
             if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this,
-                    "Eye filters reset after non-overlapping FaceInfo subject change: "
-                            + lastTrackedFaceId + " -> " + best.id);
+                    "Eye filters reset after subject identity discontinuity: oldId="
+                            + lastTrackedFaceId + " newId=" + best.id
+                            + " IoU=" + previousFaceIoU);
         }
         lastTrackedFaceId = best.id;
         lastTrackedFaceAt = now;
@@ -1890,7 +1905,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         currentEye = new Point(eye.x, eye.y);
         // selectEye returns the same stable Point instance stored above; use
         // that identity to pair it with the matching prediction for rendering.
-        currentDisplayEye = eye == filteredLeft ? displayLeft : displayRight;
+        currentDisplayEye = selectedLeftSide ? displayLeft : displayRight;
         if (!halfPressMagnificationEnabled || halfShutterHeld) {
             updateEyeMagnification(currentEye);
         }
@@ -1946,13 +1961,21 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         Point right = rightEyePoint;
 
         if (eyeSelection == EyeFocusSettings.EYE_LEFT) {
+            selectedLeftSide = left != null;
             return left != null ? left : right;
         }
         if (eyeSelection == EyeFocusSettings.EYE_RIGHT) {
+            selectedLeftSide = right == null;
             return right != null ? right : left;
         }
-        if (left == null) return right;
-        if (right == null) return left;
+        if (left == null) {
+            selectedLeftSide = false;
+            return right;
+        }
+        if (right == null) {
+            selectedLeftSide = true;
+            return left;
+        }
 
         // AUTO prefers the eye nearer frame centre, but requires a clear margin
         // before switching sides so tiny coordinate noise cannot alternate eyes.
@@ -1977,7 +2000,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         } else {
             pendingAutoEyeSelectionFrames = 0;
         }
-        return autoSelectedLeft ? left : right;
+        selectedLeftSide = autoSelectedLeft;
+        return selectedLeftSide ? left : right;
     }
 
     private Rect normalizeFaceBounds(Rect source) {
@@ -2478,6 +2502,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         lastTrackedFaceAt = 0L;
         hasLastTrackedFaceRect = false;
         autoSelectedLeft = true;
+        selectedLeftSide = true;
         pendingAutoEyeSelectionLeft = false;
         pendingAutoEyeSelectionFrames = 0;
         lockedSubjectFaceId = -1;
