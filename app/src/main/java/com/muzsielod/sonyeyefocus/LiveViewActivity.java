@@ -3336,9 +3336,15 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     AppExit.resetDeleteSequence();
                 } else if (AppExit.registerDeletePress()) {
                     confirmExitFromLiveView();
-                } else if (AppLog.isLoggingEnabled()) {
-                    AppLog.writeEvent(this,
-                            "First short DELETE press in Live View; waiting for second press to confirm exit");
+                } else {
+                    if (AppLog.isLoggingEnabled()) {
+                        AppLog.writeEvent(this,
+                                "Single short DELETE press in Live View; returning to application settings. A second press within one second still confirms exit.");
+                    }
+                    // Return to the application settings immediately. The first
+                    // press timestamp is process-wide, so a quick second DELETE
+                    // is still recognized by MainActivity after it resumes.
+                    finish();
                 }
             }
             return true;
