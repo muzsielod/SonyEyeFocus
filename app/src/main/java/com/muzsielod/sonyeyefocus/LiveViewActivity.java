@@ -454,24 +454,10 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private long lastSharpnessSampleAt;
     private long lastSharpnessUiAt;
     private static final long EYE_OVERLAY_STALE_MS = 600L;
-    private static final long EXPOSURE_INFO_REFRESH_MS = 1500L;
     // Bridge brief gaps in Sony eye metadata without keeping a stale face target indefinitely.
     private static final long FACE_CENTER_TARGET_MAX_AGE_MS = 2200L;
     private int eyeLossHoldSeconds = 4;
     private String lastStatusMessage = "Opening Sony camera...";
-
-    // Exposure reads are deliberately rate-limited and kept off the FaceInfo callback path.
-    // The bottom strip is refreshed at a human-readable cadence rather than rebuilding
-    // a large multi-line TextView for every tracking update.
-    private final Runnable exposureInfoMonitor = new Runnable() {
-        public void run() {
-            if (!resumed) return;
-            if (!cameraMenuOpen && !capturing && !shutterSequenceActive) {
-                updateExposureInfo();
-            }
-            handler.postDelayed(this, EXPOSURE_INFO_REFRESH_MS);
-        }
-    };
 
     private long lastEyeSeenAt;
     private long lastEyeLogAt;
@@ -773,8 +759,6 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 "S1 startup state initialized as released; fallback press requires two consecutive pressed polls");
         if (eyeOverlay != null) eyeOverlay.setVisibility(View.VISIBLE);
         if (exposureBar != null) exposureBar.setVisibility(View.VISIBLE);
-        handler.removeCallbacks(exposureInfoMonitor);
-        handler.post(exposureInfoMonitor);
         if (photoReviewReturnPending) {
             photoReviewReturnPending = false;
             // Reacquire face/eye coordinates after photo review; remain in full-frame mode.
@@ -814,7 +798,6 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         deletePressed = false;
         deleteLongPressed = false;
         handler.removeCallbacks(lossMonitor);
-        handler.removeCallbacks(exposureInfoMonitor);
         handler.removeCallbacks(captureKeyMonitor);
         handler.removeCallbacks(playbackKeyMonitor);
         handler.removeCallbacks(halfPressKeyMonitor);
@@ -881,6 +864,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             if (normalCamera == null) throw new IllegalStateException("getNormalCamera returned null");
             disableCameraAutoReview();
             enableNativeDirectShutter();
+            registerExposureListeners();
 
             Camera.Parameters parameters = normalCamera.getParameters();
             Camera.Size size = parameters.getPreviewSize();
@@ -1239,6 +1223,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 faceDetectionStarted = false;
                 if (AppLog.isLoggingEnabled()) AppLog.writeWarning(this, "CameraEx face detection start failed: " + error);
             }
+            updateExposureInfo();
             handler.removeCallbacks(previewSequenceFallback);
             if (previewLumaSupported) {
                 handler.postDelayed(previewSequenceFallback, 1600L);
@@ -1280,6 +1265,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             }
         }
 
+        updateExposureInfo();
         handler.removeCallbacks(previewSequenceFallback);
         if (previewLumaSupported) {
             handler.postDelayed(previewSequenceFallback, 1600L);
@@ -2266,6 +2252,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             try { cameraEx.stopPreviewMagnification(); } catch (Throwable ignored) {}
             try { cameraEx.setPreviewMagnificationListener(null); } catch (Throwable ignored) {}
             try { cameraEx.setFaceDetectionListener(null); } catch (Throwable ignored) {}
+            clearExposureListeners();
         }
         if (normalCamera != null) {
             try { normalCamera.setPreviewCallback(null); } catch (Throwable ignored) {}
@@ -2547,6 +2534,134 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         View divider = new View(this);
         divider.setBackgroundColor(0xFF303030);
         bar.addView(divider, new LinearLayout.LayoutParams(dp(1), dp(28)));
+    }
+
+    private void registerExposureListeners() {
+        if (cameraEx == null) return;
+        final CameraEx source = cameraEx;
+
+        try {
+            source.setApertureChangeListener(new CameraEx.ApertureChangeListener() {
+                public void onApertureChange(final CameraEx.ApertureInfo info, CameraEx camera) {
+                    if (camera != source || info == null) return;
+                    final int aperture = info.currentAperture;
+                    handler.post(new Runnable() {
+                        public void run() {
+                            if (source == cameraEx && apertureValueView != null) {
+                                apertureValueView.setText(formatAperture(aperture));
+                            }
+                        }
+                    });
+                }
+            });
+        } catch (Throwable error) {
+            if (AppLog.isLoggingEnabled()) AppLog.writeWarning(this,
+                    "Aperture change listener unavailable: " + error);
+        }
+
+        try {
+            source.setShutterSpeedChangeListener(new CameraEx.ShutterSpeedChangeListener() {
+                public void onShutterSpeedChange(final CameraEx.ShutterSpeedInfo info, CameraEx camera) {
+                    if (camera != source || info == null) return;
+                    final Pair<Integer, Integer> speed = new Pair<Integer, Integer>(
+                            Integer.valueOf(info.currentShutterSpeed_n),
+                            Integer.valueOf(info.currentShutterSpeed_d));
+                    handler.post(new Runnable() {
+                        public void run() {
+                            if (source == cameraEx && shutterValueView != null) {
+                                shutterValueView.setText(formatShutterSpeed(speed));
+                            }
+                        }
+                    });
+                }
+            });
+        } catch (Throwable error) {
+            if (AppLog.isLoggingEnabled()) AppLog.writeWarning(this,
+                    "Shutter-speed change listener unavailable: " + error);
+        }
+
+        try {
+            source.setAutoISOSensitivityListener(new CameraEx.AutoISOSensitivityListener() {
+                public void onChanged(final int iso, CameraEx camera) {
+                    if (camera != source) return;
+                    handler.post(new Runnable() {
+                        public void run() {
+                            if (source == cameraEx && isoValueView != null) {
+                                isoValueView.setText(formatIso(iso));
+                            }
+                        }
+                    });
+                }
+            });
+        } catch (Throwable error) {
+            if (AppLog.isLoggingEnabled()) AppLog.writeWarning(this,
+                    "Auto ISO change listener unavailable: " + error);
+        }
+
+        // This listener also catches manual ISO changes and refreshes EV compensation
+        // from the parameters object supplied by Sony, without another getParameters call.
+        try {
+            source.setSettingChangedListener(new CameraEx.SettingChangedListener() {
+                public void onChanged(final int[] types, final Camera.Parameters parameters,
+                                      CameraEx camera) {
+                    if (camera != source || parameters == null) return;
+                    boolean isoChanged = false;
+                    if (types != null) {
+                        for (int i = 0; i < types.length; i++) {
+                            if (types[i] == CameraEx.SettingChangedListener.TYPE_ISO_SENSITIVITY) {
+                                isoChanged = true;
+                                break;
+                            }
+                        }
+                    }
+                    final String compensation = formatExposureCompensation(parameters);
+                    final String iso = isoChanged ? readIso(source, parameters) : null;
+                    handler.post(new Runnable() {
+                        public void run() {
+                            if (source != cameraEx) return;
+                            if (exposureValueView != null) exposureValueView.setText(compensation);
+                            if (iso != null && isoValueView != null) isoValueView.setText(iso);
+                        }
+                    });
+                }
+            });
+        } catch (Throwable error) {
+            if (AppLog.isLoggingEnabled()) AppLog.writeWarning(this,
+                    "Camera setting change listener unavailable: " + error);
+        }
+    }
+
+    private void clearExposureListeners() {
+        if (cameraEx == null) return;
+        try { cameraEx.setApertureChangeListener(null); } catch (Throwable ignored) {}
+        try { cameraEx.setShutterSpeedChangeListener(null); } catch (Throwable ignored) {}
+        try { cameraEx.setAutoISOSensitivityListener(null); } catch (Throwable ignored) {}
+        try { cameraEx.setSettingChangedListener(null); } catch (Throwable ignored) {}
+    }
+
+    private static String readIso(CameraEx source, Camera.Parameters parameters) {
+        try {
+            CameraEx.ParametersModifier modifier = source.createParametersModifier(parameters);
+            return formatIso(modifier.getISOSensitivity());
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String formatIso(int iso) {
+        return iso > 0 && iso < 100000 ? String.valueOf(iso) : "AUTO";
+    }
+
+    private static String formatExposureCompensation(Camera.Parameters parameters) {
+        if (parameters == null) return "--";
+        try {
+            float step = parameters.getExposureCompensationStep();
+            if (step <= 0.0f) return "--";
+            float ev = parameters.getExposureCompensation() * step;
+            return Math.abs(ev) < 0.05f ? "±0.0" : String.format(Locale.US, "%+.1f", ev);
+        } catch (Throwable ignored) {
+            return "--";
+        }
     }
 
     private void updateExposureInfo() {
