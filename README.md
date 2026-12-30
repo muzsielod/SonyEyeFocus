@@ -10,7 +10,7 @@ The target camera is the original ILCE-7 running firmware 3.20 in the Sony PlayM
 - **Target firmware:** 3.20
 - **Runtime:** Sony PlayMemories / Scalar Android environment
 - **Installation:** PMCA-RE
-- **Current app version:** 0.9.42 (version code 53)
+- **Current app version:** 0.9.43 (version code 54)
 
 Compatibility with other camera models or firmware versions is not guaranteed.
 
@@ -115,12 +115,12 @@ The live image and eye overlay occupy the preview region. A separate opaque blac
 
 - **SHUTTER** — current shutter speed.
 - **APERTURE** — current f-number.
-- **EV COMP** — exposure compensation in EV.
+- **EV** — exposure compensation in EV.
 - **ISO** — current ISO value, or AUTO when the camera reports automatic ISO.
 
 The translucent multi-line status panel has been removed from the image area, so it no longer hides part of the scene or suggests a smaller framing window. The exposure values are read once when live view starts and refreshed from Sony aperture, shutter-speed, ISO and setting-change callbacks. They are also refreshed when the camera menu closes; the app does not poll camera parameters on every FaceInfo update.
 
-The separate strip reserves a fixed 54 dp row below the preview. Check the preview framing on the physical camera after installation, since the usable image region is now above this row rather than underneath a text overlay.
+The separate strip reserves only a 27 dp row below the preview (half the previous height). Each field places its small label inline with its value, allowing all four readouts to fit in one compact line. Confirm the final framing on the physical camera.
 
 Pressing the camera's **MENU** key opens the camera menu. EyeFocus hides its eye overlay and exposure strip while the native menu is open, then restores them when the menu is closed.
 
@@ -167,6 +167,7 @@ Application preferences are stored locally by Android SharedPreferences and rema
 - **S2 full press:** take a photograph.
 - **Hold S2:** continue requesting frames.
 - **PLAY:** open the latest-photo preview.
+- **DELETE twice within one second:** request app exit and show the confirmation dialog.
 - **MENU:** show or hide the camera's native menu.
 
 ## Build
