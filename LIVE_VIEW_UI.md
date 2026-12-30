@@ -25,29 +25,18 @@ The strip is half-height (27 dp). Each of the four equal fields places its short
 
 Unsupported listener callbacks are caught independently; one unavailable callback should not prevent the remaining exposure fields or the live view from working. Fields remain as `--` until the camera supplies a valid value. ISO is shown as `AUTO` when the camera reports a non-numeric/automatic value.
 
-## Face-bounded eye markers
+## Face-relative eye tracking and stickiness
 
-The selected Sony `FaceInfo.rect` is normalized into the same -1000..1000 coordinate space used by the eye landmarks and is passed to the overlay as the current moving face boundary.
+The selected Sony `FaceInfo.rect` is used as the overlay's drawing clip. Sony eye landmarks remain in the supplied native coordinate axes; no Android `CameraInfo` rotation or mirror is inferred for the vendor-managed `CameraEx` preview.
 
-- Raw eye landmarks are constrained to the selected face rectangle before entering the One Euro filters.
-- The filter's retained position and pending-jump state are constrained again on each update, so face-box movement or resizing cannot leave stale eye state outside the current rectangle.
-- Filtered eye positions are constrained before they are used by the eye overlay, sharpness sampling, and selected-eye target.
-- The overlay clamps the entire bracket footprint—not only its centre—inside the mapped face rectangle. It accounts for stroke width and the centre dot, and shrinks the bracket when the detected face is too small for its normal 21 dp size.
-- When no valid face rectangle is available, the eye brackets are suppressed rather than displayed outside an unknown boundary. Native magnification fallback behaviour remains independent.
+- Raw eye landmarks are normalized and passed through a 15% padded face-rectangle validity gate. Points clearly outside the selected face are rejected, but valid landmarks just outside a tight or jittering rectangle are not snapped to its edge.
+- Each eye is converted to a normalized position relative to the current face rectangle, smoothed with the existing One Euro filter, and mapped back through the current rectangle. The existing sensitivity coefficients and spike-confirmation threshold are unchanged.
+- The marker centre stays on the filtered eye coordinate. The overlay clips drawing to the selected `FaceInfo.rect` rather than translating the centre to an inset boundary. No bracket pixels are drawn outside the face rectangle; a bracket can be partially clipped when the eye is close to an edge.
+- Marker size is still reduced for very small faces so useful portions of the bracket remain visible.
+- Each eye's last valid face-relative position is held for up to 300 ms during a temporary landmark dropout. The held point is not extrapolated while missing; the filter resets if the gap continues.
+- Face rectangles preserve valid edges beyond the nominal -1000..1000 range. Unsupported/out-of-range eye-landmark metadata is rejected. Missing valid face bounds still suppress the overlay.
 
-The One Euro filter coefficients, sensitivity choices, face-selection rules, and Sony face-detection pipeline are unchanged. This is a geometric containment change, not a claim that the firmware's eye landmark detector itself has become more accurate.
-
-## Face-relative smoothing and eye-marker stickiness
-
-The 0.9.47 physical test restored the eye boxes to the native face-detection area. Version 0.9.48 makes two targeted stickiness changes without changing the FaceInfo coordinate axes:
-
-- Keeps the marker centre at the filtered Sony eye coordinate. It no longer clamps the centre inward to a face-rectangle inset. Instead, the canvas is clipped to the selected `FaceInfo.rect`, so no bracket pixels are drawn outside that rectangle. Brackets naturally become partially clipped if a real eye lies close to the face-box boundary; their centres are not displaced to the border.
-- Removes hard clamping of raw and filtered eye points to the tight face rectangle. A 15% padded validity gate rejects points that are clearly unrelated to the selected face, while preserving valid landmarks just outside a jittering/tight rectangle.
-- Continues to convert each eye landmark to normalized coordinates relative to the current face rectangle, apply the existing One Euro filter, and map the result back through the current rectangle.
-- Retains the last valid face-relative eye point for up to 300 ms when Sony temporarily omits that landmark. The held point is not extrapolated during the dropout; the filter resets if the gap continues.
-- Keeps the 0.9.47 native-axis alignment, existing sensitivity coefficients, spike-confirmation threshold, face-selection rules, magnification logic and Sony detection pipeline unchanged.
-
-This is intended to remove the edge-pinning effect and reduce brief marker disappearance/re-snap during blinks or transient metadata gaps. Physical validation is still required to assess the actual Sony callback cadence and perceived tracking response.
+These changes target edge-pinning and brief marker disappearance/re-snap. They do not claim to improve Sony's underlying eye-landmark detector; physical A7 testing is required to assess the actual callback behaviour.
 
 ## Physical A7 validation
 

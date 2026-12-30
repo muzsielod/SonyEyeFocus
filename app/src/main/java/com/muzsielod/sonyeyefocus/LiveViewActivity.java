@@ -110,7 +110,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     }
 
     /**
-     * One Euro filter in Sony's normalized camera coordinate space. Slow motion
+     * One Euro filter in normalized face-relative coordinates. Slow motion
      * receives stronger stabilization; fast motion raises the cutoff to reduce lag.
      * A short, speed-gated prediction compensates for the time between FaceInfo
      * delivery and drawing without extrapolating stationary eyes.
@@ -144,8 +144,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 return null;
             }
             missingSince = 0L;
-            // This filter operates in face-relative coordinates (-1000..1000),
-            // not absolute preview coordinates. The current face rectangle is
+            // This filter operates in face-relative coordinates (normally
+            // +/-1000, with +/-1500 allowed by the padded face gate), not
+            // absolute preview coordinates. The current face rectangle is
             // applied after filtering, so the eye follows face translation/scale
             // immediately without carrying an old absolute position into it.
             if (filtered == null || previousRaw == null || lastAt == 0L) {
