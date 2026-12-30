@@ -123,11 +123,18 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         private float velocityY;
         private long lastAt;
 
-        synchronized Point update(Point raw, long now, float sensitivityAlpha) {
+        synchronized Point update(Point raw, long now, float sensitivityAlpha,
+                                  Rect faceBounds) {
             if (raw == null) {
                 reset();
                 return null;
             }
+            // Keep the filter's internal state inside the moving face boundary too;
+            // otherwise a shrinking face rectangle could pin the visible result to
+            // an edge while stale out-of-bounds filter state slowly catches up.
+            raw = clampPointToFace(raw, faceBounds);
+            filtered = clampPointToFace(filtered, faceBounds);
+            pendingJump = clampPointToFace(pendingJump, faceBounds);
             if (filtered == null || previousRaw == null || lastAt == 0L) {
                 filtered = copy(raw);
                 previousRaw = copy(raw);
@@ -1752,9 +1759,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         float alpha = sensitivity == EyeFocusSettings.SENS_LOW ? 0.24f
                 : (sensitivity == EyeFocusSettings.SENS_HIGH ? 0.58f : 0.40f);
         Point filteredLeft = clampPointToFace(
-                leftEyeFilter.update(rawLeft, now, alpha), trackedFaceBounds);
+                leftEyeFilter.update(rawLeft, now, alpha, trackedFaceBounds), trackedFaceBounds);
         Point filteredRight = clampPointToFace(
-                rightEyeFilter.update(rawRight, now, alpha), trackedFaceBounds);
+                rightEyeFilter.update(rawRight, now, alpha, trackedFaceBounds), trackedFaceBounds);
         if (AppLog.isLoggingEnabled()) {
             PerformanceMonitor.recordFaceDeliveryToFilter(SystemClock.uptimeMillis(), latestFaceInfoDeliveredAt);
         }
