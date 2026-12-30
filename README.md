@@ -10,7 +10,7 @@ The target camera is the original ILCE-7 running firmware 3.20 in the Sony PlayM
 - **Target firmware:** 3.20
 - **Runtime:** Sony PlayMemories / Scalar Android environment
 - **Installation:** PMCA-RE
-- **Current app version:** 0.9.43 (version code 54)
+- **Current app version:** 0.9.44 (version code 55)
 
 Compatibility with other camera models or firmware versions is not guaranteed.
 
@@ -167,7 +167,7 @@ Application preferences are stored locally by Android SharedPreferences and rema
 - **S2 full press:** take a photograph.
 - **Hold S2:** continue requesting frames.
 - **PLAY:** open the latest-photo preview.
-- **DELETE twice within one second:** request app exit and show the confirmation dialog.
+- **DELETE:** return to the application settings. A second press within one second opens the exit confirmation (including across the Live View-to-menu transition).
 - **MENU:** show or hide the camera's native menu.
 
 ## Build
