@@ -1,8 +1,8 @@
 # Live View UI and face-bounded eye-marker update
 
 Build identity:
-- Version name: `0.9.52-display-prediction-diagnostics`
-- Version code: `63`
+- Version name: `0.9.53-overlay-magnification-diagnostics`
+- Version code: `64`
 - Base: `recovery/known-good-tracking` (the runtime source from the previously tested 0.9.41 recovery build)
 
 ## UI change
@@ -69,3 +69,14 @@ This branch is based on the known-good recovery source. It does not include the 
 A short DELETE press in Live View returns to the application settings. The process-wide double-press timestamp is retained across the Live View-to-settings activity transition, so a second press within one second still opens the exit confirmation. Confirmed exit closes the task on Android API 16+ and retains a parent-activity fallback for older runtimes.
 
 The slower perceived tracking response reported with the recovery build is not claimed to be fixed by this UI change. Removing per-update status-text layout work may reduce unnecessary UI work, but tracking latency needs separate measurement.
+
+
+## 0.9.53 overlay and native magnification diagnostics
+
+Opt-in `TRACK_SAMPLE` records now report the actual `EyeFocusOverlay` View width and height independently of the Android camera preview dimensions. Each eye also reports its prediction-only velocity, prediction horizon, whether a non-zero lead was applied, whether the 150-unit face-relative offset cap was reached, and whether the padded-envelope fallback returned the stable point.
+
+The overlay emits one `OVERLAY_DRAW` entry for the first `onDraw()` associated with each newly delivered FaceInfo sample. It records draw start/end uptime, callback-delivery-to-draw latency, nanosecond-derived `onDraw()` duration in microseconds, and actual overlay dimensions. The performance summary includes average/maximum draw duration and the most recently measured overlay size. Disk writing remains queued on the logging worker.
+
+Native preview magnification tracing now distinguishes listener callback arrival from main-handler dispatch. `MAG_CALLBACK_ARRIVAL` and `MAG_CALLBACK_DISPATCH` include command/timeout identifiers, request state, callback thread, callback-to-handler delay, and request age. `MAG_INFO_UPDATED` logs the secondary info callback separately. Request begin/return and watchdog timeout records include the same command identity.
+
+The prior log did not contain raw `PreviewMagnificationListener.onChanged()` entry timestamps, so it could not distinguish a callback that was never delivered from a callback queued behind the main thread. The new trace is intended to identify that difference. No native timeout, retry, tracking, magnification target, or camera-control behavior was changed in this diagnostic build.

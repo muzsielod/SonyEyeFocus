@@ -130,10 +130,15 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         private float predictionVelocityY;
         private static final float PREDICTION_VELOCITY_CUTOFF_HZ = 4.0f;
         private static final float MAX_DISPLAY_PREDICTION_OFFSET = 150.0f;
+        private float lastPredictionSeconds;
+        private boolean lastPredictionApplied;
+        private boolean lastPredictionCapReached;
+        private boolean lastPredictionEnvelopeFallback;
         private long lastAt;
         private long missingSince;
 
         synchronized Point update(Point raw, long now, float sensitivityAlpha) {
+            clearPredictionDiagnostics();
             if (raw == null) {
                 if (filtered == null) {
                     predicted = null;
@@ -272,14 +277,46 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             return copy(predicted == null ? filtered : predicted);
         }
 
+        private void clearPredictionDiagnostics() {
+            lastPredictionSeconds = 0.0f;
+            lastPredictionApplied = false;
+            lastPredictionCapReached = false;
+            lastPredictionEnvelopeFallback = false;
+        }
+
+        synchronized String predictionVelocityText() {
+            return Math.round(predictionVelocityX) + "," + Math.round(predictionVelocityY);
+        }
+
+        synchronized int predictionHorizonMs() {
+            return Math.round(lastPredictionSeconds * 1000.0f);
+        }
+
+        synchronized boolean predictionApplied() {
+            return lastPredictionApplied;
+        }
+
+        synchronized boolean predictionCapReached() {
+            return lastPredictionCapReached;
+        }
+
+        synchronized boolean predictionEnvelopeFallback() {
+            return lastPredictionEnvelopeFallback;
+        }
+
         private Point predictedPoint(float seconds) {
             if (filtered == null) return null;
+            lastPredictionSeconds = Math.max(0.0f, seconds);
+            lastPredictionApplied = false;
+            lastPredictionCapReached = false;
+            lastPredictionEnvelopeFallback = false;
             float offsetX = predictionVelocityX * seconds;
             float offsetY = predictionVelocityY * seconds;
             double distance = Math.sqrt(offsetX * offsetX + offsetY * offsetY);
             // These are face-relative units, not full-frame preview units. The
             // final pixel lead therefore scales with the detected face width.
             if (distance > MAX_DISPLAY_PREDICTION_OFFSET) {
+                lastPredictionCapReached = true;
                 float scale = MAX_DISPLAY_PREDICTION_OFFSET / (float) distance;
                 offsetX *= scale;
                 offsetY *= scale;
@@ -293,11 +330,15 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             // last filtered point avoids a one-frame edge stall followed by a snap.
             if (predictedX < -1300 || predictedX > 1300
                     || predictedY < -1300 || predictedY > 1300) {
+                lastPredictionEnvelopeFallback = true;
                 return copy(filtered);
             }
-            return new Point(
+            Point result = new Point(
                     EyeFocusSettings.clamp(predictedX, -1500, 1500),
                     EyeFocusSettings.clamp(predictedY, -1500, 1500));
+            lastPredictionApplied = seconds > 0.0f
+                    && (result.x != filtered.x || result.y != filtered.y);
+            return result;
         }
 
         private static float alpha(float cutoff, float dt) {
@@ -313,6 +354,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             pendingJump = null;
             velocityX = velocityY = 0.0f;
             predictionVelocityX = predictionVelocityY = 0.0f;
+            clearPredictionDiagnostics();
             lastAt = 0L;
             missingSince = 0L;
         }
@@ -423,14 +465,17 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     // A timed-out Sony callback does not prove that the camera rejected the
     // request. Preserve this uncertainty until an explicit stop or state callback.
     private boolean magnificationMayBeActive;
-    private boolean magnificationRequestPending;
+    private volatile boolean magnificationListenerRegistered;
+    private volatile boolean magnificationRequestPending;
     private int magnificationTimeoutRetries;
+    private volatile int magnificationCommandSequence;
     private volatile long magnificationRequestStartedAt;
+    private volatile long magnificationRequestReturnedAt;
     private Runnable magnificationRequestTimeout;
     // Latest desired centre while one native magnification command is in flight.
     private Point pendingMagnificationTarget;
     private long pendingMagnificationTargetAt;
-    private int magnificationRequestSequence;
+    private volatile int magnificationRequestSequence;
     private int magnificationChoice;
     private int selectedMagnificationLevel = -1;
     private int magnificationFactor = 100;
@@ -718,9 +763,56 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             new CameraEx.PreviewMagnificationListener() {
         public void onChanged(final boolean enabled, final int factor, final int level,
                               final Pair coords, final CameraEx source) {
-            handler.post(new Runnable() {
+            final long callbackArrivalAt = SystemClock.uptimeMillis();
+            final long callbackArrivalNs = System.nanoTime();
+            final int commandIdAtArrival = magnificationCommandSequence;
+            final int timeoutGenerationAtArrival = magnificationRequestSequence;
+            final boolean pendingAtArrival = magnificationRequestPending;
+            final long requestStartedAtArrival = magnificationRequestStartedAt;
+            final long requestReturnedAtArrival = magnificationRequestReturnedAt;
+            final String callbackThread = Thread.currentThread().getName();
+            if (AppLog.isLoggingEnabled()) {
+                AppLog.writeEvent(LiveViewActivity.this,
+                        "MAG_CALLBACK_ARRIVAL enabled=" + enabled
+                                + " factor=" + factor + " level=" + level
+                                + " coords=" + coords
+                                + " commandId=" + commandIdAtArrival
+                                + " timeoutGeneration=" + timeoutGenerationAtArrival
+                                + " pendingAtArrival=" + pendingAtArrival
+                                + " requestStartedAt=" + requestStartedAtArrival
+                                + " requestReturnedAt=" + requestReturnedAtArrival
+                                + " requestAgeMs=" + (requestStartedAtArrival > 0L
+                                    ? Math.max(0L, callbackArrivalAt - requestStartedAtArrival) : -1L)
+                                + " callbackThread=" + callbackThread
+                                + " sourceIsCurrent=" + (source == cameraEx));
+            }
+            boolean queued = handler.post(new Runnable() {
                 public void run() {
-                    if (source != cameraEx) return;
+                    long dispatchAt = SystemClock.uptimeMillis();
+                    long queueDelayUs = Math.max(0L, (System.nanoTime() - callbackArrivalNs) / 1000L);
+                    boolean pendingAtDispatch = magnificationRequestPending;
+                    int commandIdAtDispatch = magnificationCommandSequence;
+                    int timeoutGenerationAtDispatch = magnificationRequestSequence;
+                    if (AppLog.isLoggingEnabled()) {
+                        AppLog.writeEvent(LiveViewActivity.this,
+                                "MAG_CALLBACK_DISPATCH enabled=" + enabled
+                                        + " commandIdAtArrival=" + commandIdAtArrival
+                                        + " commandIdAtDispatch=" + commandIdAtDispatch
+                                        + " timeoutGenerationAtArrival=" + timeoutGenerationAtArrival
+                                        + " timeoutGenerationAtDispatch=" + timeoutGenerationAtDispatch
+                                        + " pendingAtArrival=" + pendingAtArrival
+                                        + " pendingAtDispatch=" + pendingAtDispatch
+                                        + " callbackToHandlerUs=" + queueDelayUs
+                                        + " requestAgeMs=" + (requestStartedAtArrival > 0L
+                                            ? Math.max(0L, dispatchAt - requestStartedAtArrival) : -1L)
+                                        + " handlerThread=" + Thread.currentThread().getName());
+                    }
+                    if (source != cameraEx) {
+                        if (AppLog.isLoggingEnabled()) AppLog.writeWarning(LiveViewActivity.this,
+                                "MAG_CALLBACK_IGNORED stale CameraEx source; commandIdAtArrival="
+                                        + commandIdAtArrival);
+                        return;
+                    }
                     if (enabled && ((halfPressMagnificationEnabled && !halfShutterHeld)
                             || capturing || shutterSequenceActive || cameraMenuOpen)) {
                         if (AppLog.isLoggingEnabled()) AppLog.writeEvent(LiveViewActivity.this,
@@ -731,11 +823,12 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     }
                     cancelMagnificationRequestTimeout();
                     if (magnificationRequestPending) {
-                        if (AppLog.isLoggingEnabled()) PerformanceMonitor.recordMagnificationCallback(SystemClock.uptimeMillis());
+                        if (AppLog.isLoggingEnabled()) PerformanceMonitor.recordMagnificationCallback(dispatchAt);
                     }
                     magnificationRequestPending = false;
                     magnificationTimeoutRetries = 0;
                     magnificationRequestStartedAt = 0L;
+                    magnificationRequestReturnedAt = 0L;
                     magnified = enabled;
                     magnificationMayBeActive = enabled;
                     magnificationFactor = enabled ? factor : 100;
@@ -750,6 +843,13 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     updateEyeOverlay();
                     if (enabled) flushPendingMagnificationTarget();
                     else pendingMagnificationTarget = null;
+                    if (AppLog.isLoggingEnabled()) {
+                        AppLog.writeEvent(LiveViewActivity.this,
+                                "MAG_CALLBACK_APPLIED enabled=" + enabled
+                                        + " commandIdAtArrival=" + commandIdAtArrival
+                                        + " pendingAtDispatch=" + pendingAtDispatch
+                                        + " effectiveCenter=(" + magnifierX + "," + magnifierY + ")");
+                    }
                     if (!enabled && pendingCaptureAfterMagnificationStop != null) {
                         final Runnable pendingCapture = pendingCaptureAfterMagnificationStop;
                         pendingCaptureAfterMagnificationStop = null;
@@ -779,13 +879,24 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     }
                 }
             });
+            if (!queued && AppLog.isLoggingEnabled()) {
+                AppLog.writeWarning(this, "MAG_CALLBACK_DISPATCH_FAILED handler rejected callback; commandId="
+                        + commandIdAtArrival + " enabled=" + enabled);
+            }
         }
 
         public void onInfoUpdated(boolean enabled, Pair coords, CameraEx source) {
-            if (source != cameraEx) return;
             if (AppLog.isLoggingEnabled()) {
-                if (AppLog.isLoggingEnabled()) AppLog.write(LiveViewActivity.this,
-                        "Native preview magnification info enabled=" + enabled + " coords=" + coords);
+                long callbackAt = SystemClock.uptimeMillis();
+                AppLog.writeEvent(LiveViewActivity.this,
+                        "MAG_INFO_UPDATED enabled=" + enabled + " coords=" + coords
+                                + " commandId=" + magnificationCommandSequence
+                                + " timeoutGeneration=" + magnificationRequestSequence
+                                + " pending=" + magnificationRequestPending
+                                + " requestAgeMs=" + (magnificationRequestStartedAt > 0L
+                                    ? Math.max(0L, callbackAt - magnificationRequestStartedAt) : -1L)
+                                + " callbackThread=" + Thread.currentThread().getName()
+                                + " sourceIsCurrent=" + (source == cameraEx));
             }
         }
     };
@@ -1098,6 +1209,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             CameraEx.ParametersModifier modifier = cameraEx.createParametersModifier(parameters);
             magnificationLevels = modifier.getSupportedPreviewMagnification();
             cameraEx.setPreviewMagnificationListener(magnificationListener);
+            magnificationListenerRegistered = true;
+            if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this,
+                    "PreviewMagnificationListener registered before native magnification setup");
             ArrayList<Integer> cachedLevels = new ArrayList<Integer>();
             ArrayList<Integer> cachedRatios = new ArrayList<Integer>();
             StringBuilder values = new StringBuilder();
@@ -2488,6 +2602,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             try { cameraEx.stopFaceDetection(); } catch (Throwable ignored) {}
             try { cameraEx.stopPreviewMagnification(); } catch (Throwable ignored) {}
             try { cameraEx.setPreviewMagnificationListener(null); } catch (Throwable ignored) {}
+            magnificationListenerRegistered = false;
             try { cameraEx.setFaceDetectionListener(null); } catch (Throwable ignored) {}
             clearExposureListeners();
         }
@@ -2636,6 +2751,11 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                         + " leftStable=" + pointText(stableLeft)
                         + " leftDisplay=" + pointText(displayLeft)
                         + " leftDisplayLead=" + pointDeltaText(displayLeft, stableLeft)
+                        + " leftPredVelocity=" + leftEyeFilter.predictionVelocityText()
+                        + " leftPredHorizonMs=" + leftEyeFilter.predictionHorizonMs()
+                        + " leftPredApplied=" + leftEyeFilter.predictionApplied()
+                        + " leftPredCapReached=" + leftEyeFilter.predictionCapReached()
+                        + " leftPredEnvelopeFallback=" + leftEyeFilter.predictionEnvelopeFallback()
                         + " rightSony=" + pointText(sonyRight)
                         + " rightGate=" + pointText(acceptedRight)
                         + " rightRelSony=" + pointText(diagnosticRelativeRight)
@@ -2643,8 +2763,15 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                         + " rightStable=" + pointText(stableRight)
                         + " rightDisplay=" + pointText(displayRight)
                         + " rightDisplayLead=" + pointDeltaText(displayRight, stableRight)
+                        + " rightPredVelocity=" + rightEyeFilter.predictionVelocityText()
+                        + " rightPredHorizonMs=" + rightEyeFilter.predictionHorizonMs()
+                        + " rightPredApplied=" + rightEyeFilter.predictionApplied()
+                        + " rightPredCapReached=" + rightEyeFilter.predictionCapReached()
+                        + " rightPredEnvelopeFallback=" + rightEyeFilter.predictionEnvelopeFallback()
                         + " selected=" + selectedSide
-                        + " preview=" + previewWidth + "x" + previewHeight);
+                        + " overlay=" + (eyeOverlay == null ? 0 : eyeOverlay.getWidth())
+                        + "x" + (eyeOverlay == null ? 0 : eyeOverlay.getHeight())
+                        + " cameraPreview=" + previewWidth + "x" + previewHeight);
 
         lastTrackingDiagnosticSampleAt = now;
         if (bounds != null) {
@@ -3210,6 +3337,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private void scheduleMagnificationRequestTimeout() {
         cancelMagnificationRequestTimeout();
         final int requestId = magnificationRequestSequence;
+        final int commandId = magnificationCommandSequence;
+        final long requestStartedAt = magnificationRequestStartedAt;
         magnificationRequestTimeout = new Runnable() {
             public void run() {
                 if (requestId != magnificationRequestSequence
@@ -3256,7 +3385,12 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 if (AppLog.isLoggingEnabled()) AppLog.writeWarning(LiveViewActivity.this,
                         "Native magnification callback timed out after "
                         + MAGNIFICATION_CALLBACK_TIMEOUT_MS
-                        + "ms; pending state cleared; bounded retry=" + retryScheduled
+                        + "ms; commandId=" + commandId
+                        + " timeoutGeneration=" + requestId
+                        + " requestAgeMs=" + (requestStartedAt > 0L
+                            ? Math.max(0L, SystemClock.uptimeMillis() - requestStartedAt) : -1L)
+                        + " listenerRegistered=" + magnificationListenerRegistered
+                        + " pending state cleared; bounded retry=" + retryScheduled
                         + "; possible camera zoom retained until explicit stop");
                 // Do not stop on timeout: the camera may have applied the request
                 // but lost its callback. Reassert at most once while the trigger and
@@ -3277,11 +3411,20 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         int nextX = EyeFocusSettings.clamp(x, -limit, limit);
         int nextY = EyeFocusSettings.clamp(y, -limit, limit);
         try {
+            int commandId = ++magnificationCommandSequence;
             long requestStartedAt = SystemClock.uptimeMillis();
             magnificationRequestStartedAt = requestStartedAt;
+            magnificationRequestReturnedAt = 0L;
+            if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this,
+                    "MAG_REQUEST_BEGIN commandId=" + commandId
+                            + " level=" + level + " factor=" + factor
+                            + " center=(" + nextX + "," + nextY + ")"
+                            + " listenerRegistered=" + magnificationListenerRegistered
+                            + " thread=" + Thread.currentThread().getName());
             cameraEx.setPreviewMagnification(level, new Pair<Integer, Integer>(
                     Integer.valueOf(nextX), Integer.valueOf(nextY)));
             long requestReturnedAt = SystemClock.uptimeMillis();
+            magnificationRequestReturnedAt = requestReturnedAt;
             if (AppLog.isLoggingEnabled()) PerformanceMonitor.recordMagnificationRequest(requestReturnedAt);
             magnificationRequestPending = true;
             magnificationMayBeActive = true;
@@ -3296,10 +3439,14 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             if (AppLog.isLoggingEnabled()) AppLog.write(this, (halfPressMagnificationEnabled ? "Half-press" : "Automatic")
                     + " eye magnification request level=" + level
                     + " factor=" + factor + " center=(" + nextX + "," + nextY + ")"
-                    + " apiCallMs=" + (requestReturnedAt - requestStartedAt));
+                    + " commandId=" + commandId
+                    + " apiCallMs=" + (requestReturnedAt - requestStartedAt)
+                    + " requestReturnedAt=" + requestReturnedAt
+                    + " listenerRegistered=" + magnificationListenerRegistered);
         } catch (Throwable error) {
             magnificationRequestPending = false;
             magnificationRequestStartedAt = 0L;
+            magnificationRequestReturnedAt = 0L;
             if (AppLog.isLoggingEnabled()) AppLog.writeException(this, "Native eye magnification request failed", error);
             updateStatus("Eye magnification failed - see diagnostics");
         }
@@ -3312,6 +3459,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         magnificationRequestPending = false;
         magnificationTimeoutRetries = 0;
         magnificationRequestStartedAt = 0L;
+        magnificationRequestReturnedAt = 0L;
         magnificationFactor = 100;
         selectedMagnificationLevel = -1;
         magnifierX = 0;

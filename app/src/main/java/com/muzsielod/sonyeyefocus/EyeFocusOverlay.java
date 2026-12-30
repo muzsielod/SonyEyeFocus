@@ -79,11 +79,40 @@ final class EyeFocusOverlay extends View {
 
     @Override
     protected void onDraw(Canvas canvas) {
-        super.onDraw(canvas);
-        if (AppLog.isLoggingEnabled() && sampleDeliveredAt > lastMeasuredSampleDeliveredAt) {
-            lastMeasuredSampleDeliveredAt = sampleDeliveredAt;
-            PerformanceMonitor.recordOverlayDraw(SystemClock.uptimeMillis(), sampleDeliveredAt);
+        final long deliveredAt = sampleDeliveredAt;
+        final boolean recordSample = AppLog.isLoggingEnabled()
+                && deliveredAt > 0L && deliveredAt > lastMeasuredSampleDeliveredAt;
+        if (recordSample) lastMeasuredSampleDeliveredAt = deliveredAt;
+
+        final int viewWidth = getWidth();
+        final int viewHeight = getHeight();
+        final long drawStartAt = SystemClock.uptimeMillis();
+        final long drawStartNs = System.nanoTime();
+        try {
+            super.onDraw(canvas);
+            drawEyeOverlay(canvas);
+        } finally {
+            if (recordSample) {
+                long drawEndAt = SystemClock.uptimeMillis();
+                long drawDurationUs = Math.max(0L, (System.nanoTime() - drawStartNs) / 1000L);
+                long deliveryToDrawMs = Math.max(0L, drawEndAt - deliveredAt);
+                PerformanceMonitor.recordOverlayDraw(drawEndAt, deliveredAt,
+                        drawDurationUs, viewWidth, viewHeight);
+                AppLog.writeEvent(getContext(),
+                        "OVERLAY_DRAW deliveredUptimeMs=" + deliveredAt
+                                + " drawStartUptimeMs=" + drawStartAt
+                                + " drawEndUptimeMs=" + drawEndAt
+                                + " deliveryToDrawMs=" + deliveryToDrawMs
+                                + " onDrawDurationUs=" + drawDurationUs
+                                + " overlay=" + viewWidth + "x" + viewHeight
+                                + " magnified=" + magnified
+                                + " hasSelectedEye=" + (selectedEye != null)
+                                + " hasFaceBounds=" + (faceBounds != null));
+            }
         }
+    }
+
+    private void drawEyeOverlay(Canvas canvas) {
         // During native magnification the eye marker can be misleading because the
         // camera's zoomed preview and FaceInfo coordinates do not share a stable
         // display transform on every camera orientation. Keep the zoom area clear.

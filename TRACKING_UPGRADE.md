@@ -72,3 +72,12 @@ Consider a larger tracking/rendering refactor only after the above measurements 
 - Opt-in `TRACK_SAMPLE` records are emitted for each processed face sample. They include sample and callback uptime timestamps, delivery age, sample interval, face-rectangle centre and dimensions, face-centre/size velocity, raw Sony eye points, gated points, face-relative eye offsets, stable points, display points and display lead.
 - The performance summary's FaceInfo-delivery-to-draw measurement covers app-side queueing, processing and UI draw scheduling after `onFaceDetected()`; it cannot measure detector/HAL delay before the callback.
 - The unknown-ID subject-reset threshold is 0.15 IoU when either adjacent ID is unavailable; known-ID changes retain the 0.25 threshold. This is a continuity-versus-reset trade-off and should be checked with two-person crossings and fast pans.
+
+
+## 0.9.53 diagnostic instrumentation
+
+- `TRACK_SAMPLE` reports actual overlay View dimensions, separate from the Android camera-preview source dimensions.
+- Per-eye diagnostics include prediction-only velocity, prediction horizon, whether display prediction changed the stable point, whether the 150-unit offset cap was reached, and whether the padded-envelope fallback rejected the predicted point.
+- `OVERLAY_DRAW` records actual `onDraw()` start/end uptime, callback-delivery-to-draw latency, nanosecond-measured draw duration in microseconds, and overlay dimensions once per newly delivered FaceInfo sample. The performance summary also reports average/maximum draw duration.
+- `MAG_CALLBACK_ARRIVAL`, `MAG_CALLBACK_DISPATCH`, and `MAG_INFO_UPDATED` separate CameraEx listener entry from main-handler processing, and correlate both with a monotonically increasing native-command ID, timeout generation, callback thread and request age.
+- This is instrumentation only. The original ILCE-7 log showed three first-command watchdog expirations followed by successful bounded-retry callbacks, but did not record callback entry; it therefore did not establish whether callbacks were dropped by CameraEx or delayed before handler dispatch. The new trace is required before changing timeout/retry behavior.

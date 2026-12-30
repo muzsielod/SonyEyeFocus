@@ -18,6 +18,10 @@ final class PerformanceMonitor {
     private static long overlayDrawCount;
     private static long faceDeliveryToDrawTotalMs;
     private static long faceDeliveryToDrawMaxMs;
+    private static long overlayDrawDurationTotalUs;
+    private static long overlayDrawDurationMaxUs;
+    private static int overlayLastWidth;
+    private static int overlayLastHeight;
 
     private static long androidPreviewFrames;
     private static long androidPreviewFirstAt;
@@ -61,6 +65,8 @@ final class PerformanceMonitor {
         faceDeliveryToProcessCount = faceDeliveryToProcessTotalMs = faceDeliveryToProcessMaxMs = 0L;
         faceDeliveryToFilterCount = faceDeliveryToFilterTotalMs = faceDeliveryToFilterMaxMs = 0L;
         overlayDrawCount = faceDeliveryToDrawTotalMs = faceDeliveryToDrawMaxMs = 0L;
+        overlayDrawDurationTotalUs = overlayDrawDurationMaxUs = 0L;
+        overlayLastWidth = overlayLastHeight = 0;
         androidPreviewFrames = androidPreviewFirstAt = androidPreviewLastAt = 0L;
         sonyPreviewFrames = sonyPreviewFirstAt = sonyPreviewLastAt = 0L;
         sharpnessCalculations = sharpnessTotalMs = sharpnessMaxMs = 0L;
@@ -103,12 +109,17 @@ final class PerformanceMonitor {
         faceDeliveryToFilterMaxMs = Math.max(faceDeliveryToFilterMaxMs, latency);
     }
 
-    static synchronized void recordOverlayDraw(long drawnAt, long deliveredAt) {
+    static synchronized void recordOverlayDraw(long drawnAt, long deliveredAt,
+                                                long durationUs, int width, int height) {
         if (deliveredAt <= 0L || drawnAt < deliveredAt) return;
         long latency = drawnAt - deliveredAt;
         overlayDrawCount++;
         faceDeliveryToDrawTotalMs += latency;
         faceDeliveryToDrawMaxMs = Math.max(faceDeliveryToDrawMaxMs, latency);
+        overlayDrawDurationTotalUs += Math.max(0L, durationUs);
+        overlayDrawDurationMaxUs = Math.max(overlayDrawDurationMaxUs, durationUs);
+        overlayLastWidth = Math.max(0, width);
+        overlayLastHeight = Math.max(0, height);
     }
 
     static synchronized void recordFaceProcessed(long durationMs) {
@@ -208,7 +219,11 @@ final class PerformanceMonitor {
                 .append(avg(faceDeliveryToFilterTotalMs, faceDeliveryToFilterCount)).append("/")
                 .append(faceDeliveryToFilterMaxMs).append(" ms; delivery->draw avg/max ")
                 .append(avg(faceDeliveryToDrawTotalMs, overlayDrawCount)).append("/")
-                .append(faceDeliveryToDrawMaxMs).append(" ms (draw samples ").append(overlayDrawCount).append(")\n");
+                .append(faceDeliveryToDrawMaxMs).append(" ms (draw samples ").append(overlayDrawCount).append("); ")
+                .append("onDraw avg/max ")
+                .append(avg(overlayDrawDurationTotalUs, overlayDrawCount)).append("/")
+                .append(overlayDrawDurationMaxUs).append(" us; overlay ")
+                .append(overlayLastWidth).append("x").append(overlayLastHeight).append("\n");
         text.append("Preview frames: Android ").append(androidPreviewFrames)
                 .append(" (").append(rate(androidPreviewFrames, androidPreviewFirstAt,
                         androidPreviewLastAt)).append("/s), Sony ")
