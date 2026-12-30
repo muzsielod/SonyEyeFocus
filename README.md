@@ -10,7 +10,7 @@ The target camera is the original ILCE-7 running firmware 3.20 in the Sony PlayM
 - **Target firmware:** 3.20
 - **Runtime:** Sony PlayMemories / Scalar Android environment
 - **Installation:** PMCA-RE
-- **Current app version:** 0.9.44 (version code 55)
+- **Current app version:** 0.9.45 (version code 56)
 
 Compatibility with other camera models or firmware versions is not guaranteed.
 
@@ -21,6 +21,7 @@ Compatibility with other camera models or firmware versions is not guaranteed.
 - Opens the camera's native live view through Sony `CameraEx`.
 - Uses Sony's built-in **human face and eye metadata** (`FaceInfo`) to locate the subject's left and right eyes.
 - Tracks the best detected face and updates the eye positions as the subject moves.
+- Uses the selected face's `FaceInfo.rect` as a moving hard boundary for the eye landmarks and rendered brackets. Eye coordinates are constrained before and after filtering; the complete bracket (including its stroke and centre dot) is clamped and reduced as needed to stay inside the face rectangle. If Sony does not provide a valid face rectangle, eye brackets are hidden rather than drawn outside it.
 - Provides three eye-selection modes:
   - **AUTO:** selects the detected eye nearer the centre of the frame, falling back to the other eye if one is unavailable.
   - **SUBJECT LEFT**
