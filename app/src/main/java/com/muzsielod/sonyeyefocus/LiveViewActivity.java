@@ -2693,19 +2693,12 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
         try {
             int iso = modifier.getISOSensitivity();
-            if (isoValueView != null) {
-                isoValueView.setText(iso > 0 && iso < 100000 ? String.valueOf(iso) : "AUTO");
-            }
+            if (isoValueView != null) isoValueView.setText(formatIso(iso));
         } catch (Throwable ignored) {}
 
-        try {
-            float step = parameters.getExposureCompensationStep();
-            if (step > 0.0f) {
-                float ev = parameters.getExposureCompensation() * step;
-                String value = Math.abs(ev) < 0.05f ? "±0.0" : String.format(Locale.US, "%+.1f", ev);
-                if (exposureValueView != null) exposureValueView.setText(value);
-            }
-        } catch (Throwable ignored) {}
+        if (exposureValueView != null) {
+            exposureValueView.setText(formatExposureCompensation(parameters));
+        }
     }
 
     private static String formatShutterSpeed(Pair<Integer, Integer> speed) {
