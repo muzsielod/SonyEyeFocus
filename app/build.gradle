@@ -8,8 +8,8 @@ android {
         applicationId "com.muzsielod.sonyeyefocus"
         minSdkVersion 10
         targetSdkVersion 10
-        versionCode 52
-        versionName "0.9.41-known-good-tracking-recovery"
+        versionCode 53
+        versionName "0.9.42-exposure-strip"
     }
 
     compileOptions {
