@@ -8,8 +8,8 @@ android {
         applicationId "com.muzsielod.sonyeyefocus"
         minSdkVersion 10
         targetSdkVersion 10
-        versionCode 54
-        versionName "0.9.43-compact-exposure-strip"
+        versionCode 55
+        versionName "0.9.44-delete-navigation"
     }
 
     compileOptions {
