@@ -6,6 +6,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Point;
+import android.graphics.Rect;
 import android.graphics.ImageFormat;
 import android.graphics.Typeface;
 import android.hardware.Camera;
@@ -437,6 +438,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private volatile Point rightEyePoint;
     private volatile Point leftEyeForSharpness;
     private volatile Point rightEyeForSharpness;
+    private Rect trackedFaceBounds;
     private final EyePointFilter leftEyeFilter = new EyePointFilter();
     private final EyePointFilter rightEyeFilter = new EyePointFilter();
     private int lastTrackedFaceId = -1;
@@ -1734,17 +1736,25 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         } else {
             hasLastTrackedFaceRect = false;
         }
+        trackedFaceBounds = normalizeFaceBounds(best.rect);
         currentFaceCenter = null;
-        if (best.rect != null && best.rect.width() > 0 && best.rect.height() > 0) {
-            currentFaceCenter = normalizePoint(new Point(best.rect.centerX(), best.rect.centerY()));
+        if (trackedFaceBounds != null) {
+            currentFaceCenter = new Point(trackedFaceBounds.centerX(),
+                    trackedFaceBounds.centerY());
         }
 
-        Point rawLeft = normalizePoint(best.leftEye);
-        Point rawRight = normalizePoint(best.rightEye);
+        // Sony supplies the face rectangle and eye landmarks from the same
+        // FaceInfo sample. Constrain raw landmarks before filtering, then constrain
+        // filter output as well so neither jitter nor filter memory can move an
+        // eye target outside the selected subject's current face.
+        Point rawLeft = clampPointToFace(normalizePoint(best.leftEye), trackedFaceBounds);
+        Point rawRight = clampPointToFace(normalizePoint(best.rightEye), trackedFaceBounds);
         float alpha = sensitivity == EyeFocusSettings.SENS_LOW ? 0.24f
                 : (sensitivity == EyeFocusSettings.SENS_HIGH ? 0.58f : 0.40f);
-        Point filteredLeft = leftEyeFilter.update(rawLeft, now, alpha);
-        Point filteredRight = rightEyeFilter.update(rawRight, now, alpha);
+        Point filteredLeft = clampPointToFace(
+                leftEyeFilter.update(rawLeft, now, alpha), trackedFaceBounds);
+        Point filteredRight = clampPointToFace(
+                rightEyeFilter.update(rawRight, now, alpha), trackedFaceBounds);
         if (AppLog.isLoggingEnabled()) {
             PerformanceMonitor.recordFaceDeliveryToFilter(SystemClock.uptimeMillis(), latestFaceInfoDeliveredAt);
         }
@@ -1868,6 +1878,29 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             pendingAutoEyeSelectionFrames = 0;
         }
         return autoSelectedLeft ? left : right;
+    }
+
+    private Rect normalizeFaceBounds(Rect source) {
+        if (source == null || source.right <= source.left || source.bottom <= source.top) {
+            return null;
+        }
+        Point topLeft = normalizePoint(new Point(source.left, source.top));
+        Point bottomRight = normalizePoint(new Point(source.right, source.bottom));
+        if (topLeft == null || bottomRight == null) return null;
+
+        int left = Math.min(topLeft.x, bottomRight.x);
+        int top = Math.min(topLeft.y, bottomRight.y);
+        int right = Math.max(topLeft.x, bottomRight.x);
+        int bottom = Math.max(topLeft.y, bottomRight.y);
+        if (right <= left || bottom <= top) return null;
+        return new Rect(left, top, right, bottom);
+    }
+
+    private static Point clampPointToFace(Point point, Rect bounds) {
+        if (point == null || bounds == null) return point;
+        return new Point(
+                EyeFocusSettings.clamp(point.x, bounds.left, bounds.right),
+                EyeFocusSettings.clamp(point.y, bounds.top, bounds.bottom));
     }
 
     private Point normalizePoint(Point source) {
@@ -2285,6 +2318,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private void clearEyeOverlayTargets() {
+        trackedFaceBounds = null;
         currentEye = null;
         leftEyePoint = null;
         rightEyePoint = null;
@@ -2299,6 +2333,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private void resetEyeTrackingFilters() {
+        trackedFaceBounds = null;
         leftEyeFilter.reset();
         rightEyeFilter.reset();
         lastTrackedFaceId = -1;
@@ -2333,7 +2368,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private void updateEyeOverlay() {
         if (eyeOverlay != null) {
             SharpnessMeter selected = selectedSharpnessMeter();
-            eyeOverlay.setTargets(leftEyePoint, rightEyePoint, currentEye, magnified,
+            eyeOverlay.setTargets(leftEyePoint, rightEyePoint, currentEye, trackedFaceBounds, magnified,
                     false, magnifierX, magnifierY, magnificationFactor,
                     leftSharpness.available, leftSharpness.good, leftSharpness.score,
                     rightSharpness.available, rightSharpness.good, rightSharpness.score,
