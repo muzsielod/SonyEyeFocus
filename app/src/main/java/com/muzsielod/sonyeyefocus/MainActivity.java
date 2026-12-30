@@ -211,9 +211,12 @@ public final class MainActivity extends Activity {
         AppExit.resetDeleteSequence();
         AppExit.confirmExit(this, new Runnable() {
             public void run() {
-                AppLog.stopSession(MainActivity.this);
-                if (AppLog.isLoggingEnabled()) AppLog.writeEvent(MainActivity.this, "Application exit confirmed from menu");
-                finish();
+                try {
+                    AppLog.stopSession(MainActivity.this);
+                } catch (Throwable ignored) {
+                    // A diagnostic flush failure must not cancel an explicit exit request.
+                }
+                AppExit.exitApplication(MainActivity.this);
             }
         });
     }
