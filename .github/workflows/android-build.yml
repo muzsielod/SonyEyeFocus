@@ -5,10 +5,13 @@ on:
     branches:
       - main
       - prototype/**
+      - recovery/**
+      - ui/**
   pull_request:
     branches:
       - main
       - prototype/**
+      - recovery/**
 
 jobs:
   build:
