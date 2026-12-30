@@ -123,18 +123,15 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         private float velocityY;
         private long lastAt;
 
-        synchronized Point update(Point raw, long now, float sensitivityAlpha,
-                                  Rect faceBounds) {
+        synchronized Point update(Point raw, long now, float sensitivityAlpha) {
             if (raw == null) {
                 reset();
                 return null;
             }
-            // Keep the filter's internal state inside the moving face boundary too;
-            // otherwise a shrinking face rectangle could pin the visible result to
-            // an edge while stale out-of-bounds filter state slowly catches up.
-            raw = clampPointToFace(raw, faceBounds);
-            filtered = clampPointToFace(filtered, faceBounds);
-            pendingJump = clampPointToFace(pendingJump, faceBounds);
+            // This filter operates in face-relative coordinates (-1000..1000),
+            // not absolute preview coordinates. The current face rectangle is
+            // applied after filtering, so the eye follows face translation/scale
+            // immediately without carrying an old absolute position into it.
             if (filtered == null || previousRaw == null || lastAt == 0L) {
                 filtered = copy(raw);
                 previousRaw = copy(raw);
@@ -446,6 +443,10 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private volatile Point leftEyeForSharpness;
     private volatile Point rightEyeForSharpness;
     private Rect trackedFaceBounds;
+    // FaceInfo landmarks are in sensor coordinates. Convert them to the same
+    // display orientation used by the viewfinder before drawing the overlay.
+    private int faceDisplayOrientation;
+    private boolean faceMetadataMirror;
     private final EyePointFilter leftEyeFilter = new EyePointFilter();
     private final EyePointFilter rightEyeFilter = new EyePointFilter();
     private int lastTrackedFaceId = -1;
@@ -871,6 +872,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             if (cameraEx == null) throw new IllegalStateException("CameraEx.open returned null");
             normalCamera = cameraEx.getNormalCamera();
             if (normalCamera == null) throw new IllegalStateException("getNormalCamera returned null");
+            configureFaceMetadataTransform();
             disableCameraAutoReview();
             enableNativeDirectShutter();
             registerExposureListeners();
@@ -1750,18 +1752,21 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     trackedFaceBounds.centerY());
         }
 
-        // Sony supplies the face rectangle and eye landmarks from the same
-        // FaceInfo sample. Constrain raw landmarks before filtering, then constrain
-        // filter output as well so neither jitter nor filter memory can move an
-        // eye target outside the selected subject's current face.
+        // Smooth each eye relative to the moving face rectangle. This removes
+        // the absolute-coordinate lag that used to leave filtered eyes behind
+        // while the face box translated or changed size.
         Point rawLeft = clampPointToFace(normalizePoint(best.leftEye), trackedFaceBounds);
         Point rawRight = clampPointToFace(normalizePoint(best.rightEye), trackedFaceBounds);
+        Point relativeLeft = toFaceRelative(rawLeft, trackedFaceBounds);
+        Point relativeRight = toFaceRelative(rawRight, trackedFaceBounds);
         float alpha = sensitivity == EyeFocusSettings.SENS_LOW ? 0.24f
                 : (sensitivity == EyeFocusSettings.SENS_HIGH ? 0.58f : 0.40f);
         Point filteredLeft = clampPointToFace(
-                leftEyeFilter.update(rawLeft, now, alpha, trackedFaceBounds), trackedFaceBounds);
+                fromFaceRelative(leftEyeFilter.update(relativeLeft, now, alpha), trackedFaceBounds),
+                trackedFaceBounds);
         Point filteredRight = clampPointToFace(
-                rightEyeFilter.update(rawRight, now, alpha, trackedFaceBounds), trackedFaceBounds);
+                fromFaceRelative(rightEyeFilter.update(relativeRight, now, alpha), trackedFaceBounds),
+                trackedFaceBounds);
         if (AppLog.isLoggingEnabled()) {
             PerformanceMonitor.recordFaceDeliveryToFilter(SystemClock.uptimeMillis(), latestFaceInfoDeliveredAt);
         }
@@ -1891,16 +1896,11 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         if (source == null || source.right <= source.left || source.bottom <= source.top) {
             return null;
         }
-        Point topLeft = normalizePoint(new Point(source.left, source.top));
-        Point bottomRight = normalizePoint(new Point(source.right, source.bottom));
-        if (topLeft == null || bottomRight == null) return null;
-
-        int left = Math.min(topLeft.x, bottomRight.x);
-        int top = Math.min(topLeft.y, bottomRight.y);
-        int right = Math.max(topLeft.x, bottomRight.x);
-        int bottom = Math.max(topLeft.y, bottomRight.y);
-        if (right <= left || bottom <= top) return null;
-        return new Rect(left, top, right, bottom);
+        // Camera.Face / Sony FaceInfo rectangles use normalized sensor coordinates.
+        // Unlike eye landmarks, a face rectangle is allowed to extend beyond
+        // -1000..1000 at the edge of the field of view. Do not clamp or interpret
+        // those valid over-range edges as preview-pixel coordinates.
+        return new Rect(source);
     }
 
     private static Point clampPointToFace(Point point, Rect bounds) {
@@ -1912,18 +1912,72 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     private Point normalizePoint(Point source) {
         if (source == null) return null;
-        int x = source.x;
-        int y = source.y;
+        // FaceInfo eye landmarks share Camera.Face's normalized sensor space.
+        // Values outside that range are unsupported/sentinel metadata, not pixels.
+        if (source.x < -1000 || source.x > 1000
+                || source.y < -1000 || source.y > 1000) return null;
+        return new Point(source.x, source.y);
+    }
 
-        // Sony's FaceInfo points normally use Camera's -1000..1000 coordinate space.
-        // If a firmware build instead supplies preview pixels, convert those to the same range.
-        if ((Math.abs(x) > 1000 || Math.abs(y) > 1000)
-                && previewWidth > 0 && previewHeight > 0) {
-            x = (int) Math.round((x * 2000.0 / previewWidth) - 1000.0);
-            y = (int) Math.round((y * 2000.0 / previewHeight) - 1000.0);
+    private Point toFaceRelative(Point point, Rect bounds) {
+        if (point == null) return null;
+        if (bounds == null || bounds.width() <= 0 || bounds.height() <= 0) {
+            return copyPoint(point);
         }
+        int x = Math.round((point.x - bounds.centerX()) * 2000.0f / bounds.width());
+        int y = Math.round((point.y - bounds.centerY()) * 2000.0f / bounds.height());
         return new Point(EyeFocusSettings.clamp(x, -1000, 1000),
                 EyeFocusSettings.clamp(y, -1000, 1000));
+    }
+
+    private Point fromFaceRelative(Point relative, Rect bounds) {
+        if (relative == null) return null;
+        if (bounds == null || bounds.width() <= 0 || bounds.height() <= 0) {
+            return copyPoint(relative);
+        }
+        int x = bounds.centerX() + Math.round(relative.x * bounds.width() / 2000.0f);
+        int y = bounds.centerY() + Math.round(relative.y * bounds.height() / 2000.0f);
+        return clampPointToFace(new Point(x, y), bounds);
+    }
+
+    private void configureFaceMetadataTransform() {
+        faceDisplayOrientation = 0;
+        faceMetadataMirror = false;
+        try {
+            Camera.CameraInfo info = new Camera.CameraInfo();
+            Camera.getCameraInfo(0, info);
+            int displayDegrees;
+            switch (getWindowManager().getDefaultDisplay().getRotation()) {
+                case android.view.Surface.ROTATION_90: displayDegrees = 90; break;
+                case android.view.Surface.ROTATION_180: displayDegrees = 180; break;
+                case android.view.Surface.ROTATION_270: displayDegrees = 270; break;
+                default: displayDegrees = 0; break;
+            }
+            faceMetadataMirror = info.facing == Camera.CameraInfo.CAMERA_FACING_FRONT;
+            if (faceMetadataMirror) {
+                int rotation = (info.orientation + displayDegrees) % 360;
+                faceDisplayOrientation = (360 - rotation) % 360;
+            } else {
+                faceDisplayOrientation = (info.orientation - displayDegrees + 360) % 360;
+            }
+            if (eyeOverlay != null) {
+                eyeOverlay.setSensorToDisplayTransform(
+                        faceDisplayOrientation, faceMetadataMirror);
+            }
+            if (AppLog.isLoggingEnabled()) {
+                AppLog.writeEvent(this, "FaceInfo sensor-to-preview transform: cameraFacing="
+                        + info.facing + " sensorOrientation=" + info.orientation
+                        + " displayRotation=" + displayDegrees
+                        + " appliedRotation=" + faceDisplayOrientation
+                        + " mirror=" + faceMetadataMirror
+                        + " preview=" + previewWidth + "x" + previewHeight);
+            }
+        } catch (Throwable error) {
+            if (AppLog.isLoggingEnabled()) {
+                AppLog.writeWarning(this, "Could not read CameraInfo for FaceInfo transform; "
+                        + "using unrotated sensor coordinates: " + error);
+            }
+        }
     }
 
     private void capture() {
@@ -2375,6 +2429,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private void updateEyeOverlay() {
         if (eyeOverlay != null) {
             SharpnessMeter selected = selectedSharpnessMeter();
+            eyeOverlay.setSensorToDisplayTransform(
+                    faceDisplayOrientation, faceMetadataMirror);
             eyeOverlay.setTargets(leftEyePoint, rightEyePoint, currentEye, trackedFaceBounds, magnified,
                     false, magnifierX, magnifierY, magnificationFactor,
                     leftSharpness.available, leftSharpness.good, leftSharpness.score,
