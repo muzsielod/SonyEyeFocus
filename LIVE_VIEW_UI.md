@@ -1,8 +1,8 @@
 # Live View exposure-strip update
 
 Build identity:
-- Version name: `0.9.43-compact-exposure-strip`
-- Version code: `54`
+- Version name: `0.9.44-delete-navigation`
+- Version code: `55`
 - Base: `recovery/known-good-tracking` (the runtime source from the previously tested 0.9.41 recovery build)
 
 ## UI change
@@ -35,7 +35,7 @@ On the original ILCE-7 with firmware 3.20, verify:
 5. EV compensation updates after changing it with the camera controls or menu.
 6. Opening the native camera MENU hides the EyeFocus overlay and exposure strip; closing it restores both and refreshes the readouts.
 7. Still capture, continuous shooting, playback return, and live-view resume continue to work.
-8. In Live View, the first short DELETE press does not leave Live View; a second press within one second opens the exit confirmation. Selecting YES closes the app task, while NO returns to shooting.
+8. In Live View, one short DELETE press returns to the application settings. A second short press within one second (whether received before or after the settings screen resumes) opens the exit confirmation. Selecting YES closes the app task, while NO leaves the app open.
 
 The preview region is now shorter only by the compact 27 dp bottom strip. Confirm the camera's displayed framing and marker alignment physically; CI compilation cannot validate the camera's surface scaling or Sony listener delivery.
 
@@ -43,6 +43,6 @@ The preview region is now shorter only by the compact 27 dp bottom strip. Confir
 
 This branch is based on the known-good recovery source. It does not include the experimental pan-recovery filter from PR #11 and does not change the eye filter, face-selection, magnification, camera face-detection, or shutter algorithms.
 
-The Live View DELETE double-press sequence was corrected so the first press waits for the second instead of unexpectedly finishing Live View. Confirmed exit now closes the task on Android API 16+ and retains a parent-activity fallback for older runtimes.
+A short DELETE press in Live View returns to the application settings. The process-wide double-press timestamp is retained across the Live View-to-settings activity transition, so a second press within one second still opens the exit confirmation. Confirmed exit closes the task on Android API 16+ and retains a parent-activity fallback for older runtimes.
 
 The slower perceived tracking response reported with the recovery build is not claimed to be fixed by this UI change. Removing per-update status-text layout work may reduce unnecessary UI work, but tracking latency needs separate measurement.
