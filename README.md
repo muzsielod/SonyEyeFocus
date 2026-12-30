@@ -186,6 +186,10 @@ See [BUILDING.md](BUILDING.md) for the developer build and installation workflow
 
 **Reuse and licensing.** Original project-authored source code and materials are licensed under **GNU GPL-2.0-or-later**; see `LICENSE`. The OpenMemories Framework, Sony API stubs, and any other third-party components remain subject to their own licenses and notices. This project is independent and is not affiliated with or endorsed by Sony.
 
+## Tracking latency upgrade
+
+The incremental tracking and magnification work is being evaluated separately from `main`. See [TRACKING_UPGRADE.md](TRACKING_UPGRADE.md) for implemented changes, items deliberately deferred, physical-camera validation steps, and the criteria for considering a larger refactor.
+
 ## License
 
 Original project-authored source code and materials are licensed under **GNU GPL-2.0-or-later**; see `LICENSE`. The OpenMemories Framework, Sony API stubs, and other third-party components remain subject to their own licenses and notices.

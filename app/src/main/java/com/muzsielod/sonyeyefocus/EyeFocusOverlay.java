@@ -5,6 +5,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Point;
+import android.os.SystemClock;
 import android.view.View;
 
 /** Minimal eye brackets: colour is the focus estimate; the native zoom stays unobstructed. */
@@ -27,6 +28,8 @@ final class EyeFocusOverlay extends View {
     private boolean rightGood;
     private boolean selectedAvailable;
     private boolean selectedGood;
+    private long sampleDeliveredAt;
+    private long lastMeasuredSampleDeliveredAt;
 
     EyeFocusOverlay(Context context) {
         super(context);
@@ -38,7 +41,8 @@ final class EyeFocusOverlay extends View {
                     boolean isManual, int zoomCenterX, int zoomCenterY, int zoomFactor,
                     boolean hasLeftScore, boolean leftIsSharp, float leftValue,
                     boolean hasRightScore, boolean rightIsSharp, float rightValue,
-                    boolean hasSelectedScore, boolean selectedIsSharp, float selectedValue) {
+                    boolean hasSelectedScore, boolean selectedIsSharp, float selectedValue,
+                    long deliveredAt) {
         // EyeFocus publishes new Point instances rather than mutating the ones
         // already handed to the overlay, so these references are safe to retain.
         // Avoid allocating three more Point objects on every face update.
@@ -53,6 +57,7 @@ final class EyeFocusOverlay extends View {
         rightGood = rightIsSharp;
         selectedAvailable = hasSelectedScore;
         selectedGood = selectedIsSharp;
+        sampleDeliveredAt = deliveredAt;
         invalidate();
     }
 
@@ -71,6 +76,10 @@ final class EyeFocusOverlay extends View {
     @Override
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
+        if (AppLog.isLoggingEnabled() && sampleDeliveredAt > lastMeasuredSampleDeliveredAt) {
+            lastMeasuredSampleDeliveredAt = sampleDeliveredAt;
+            PerformanceMonitor.recordOverlayDraw(SystemClock.uptimeMillis(), sampleDeliveredAt);
+        }
         // During native magnification the eye marker can be misleading because the
         // camera's zoomed preview and FaceInfo coordinates do not share a stable
         // display transform on every camera orientation. Keep the zoom area clear.
