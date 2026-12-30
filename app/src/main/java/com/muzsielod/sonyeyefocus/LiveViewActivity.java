@@ -7,6 +7,7 @@ import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Point;
 import android.graphics.ImageFormat;
+import android.graphics.Typeface;
 import android.hardware.Camera;
 import android.os.Bundle;
 import android.os.Handler;
@@ -21,6 +22,7 @@ import android.view.Window;
 import android.view.WindowManager;
 import android.util.Pair;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import com.sony.scalar.hardware.CameraEx;
@@ -34,6 +36,7 @@ import com.sony.scalar.sysutil.ScalarInput;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 public final class LiveViewActivity extends Activity implements SurfaceHolder.Callback {
     private static final long SHARPNESS_SAMPLE_INTERVAL_MS = 180L;
@@ -305,7 +308,11 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     private SurfaceView previewView;
     private SurfaceHolder surfaceHolder;
-    private TextView statusView;
+    private View exposureBar;
+    private TextView shutterValueView;
+    private TextView apertureValueView;
+    private TextView exposureValueView;
+    private TextView isoValueView;
     private EyeFocusOverlay eyeOverlay;
 
     private CameraEx cameraEx;
@@ -447,10 +454,24 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private long lastSharpnessSampleAt;
     private long lastSharpnessUiAt;
     private static final long EYE_OVERLAY_STALE_MS = 600L;
+    private static final long EXPOSURE_INFO_REFRESH_MS = 1500L;
     // Bridge brief gaps in Sony eye metadata without keeping a stale face target indefinitely.
     private static final long FACE_CENTER_TARGET_MAX_AGE_MS = 2200L;
     private int eyeLossHoldSeconds = 4;
     private String lastStatusMessage = "Opening Sony camera...";
+
+    // Exposure reads are deliberately rate-limited and kept off the FaceInfo callback path.
+    // The bottom strip is refreshed at a human-readable cadence rather than rebuilding
+    // a large multi-line TextView for every tracking update.
+    private final Runnable exposureInfoMonitor = new Runnable() {
+        public void run() {
+            if (!resumed) return;
+            if (!cameraMenuOpen && !capturing && !shutterSequenceActive) {
+                updateExposureInfo();
+            }
+            handler.postDelayed(this, EXPOSURE_INFO_REFRESH_MS);
+        }
+    };
 
     private long lastEyeSeenAt;
     private long lastEyeLogAt;
@@ -697,32 +718,29 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         lockedSubjectLastSeenAt = 0L;
         if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this, "Detection backend: Sony CameraEx human face detection only");
 
-        FrameLayout root = new FrameLayout(this);
+        // Keep the live image and eye overlay in their own region. The exposure
+        // strip occupies a separate opaque black row below the preview, so no text
+        // or translucent panel covers the scene being framed.
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.BLACK);
 
+        FrameLayout previewFrame = new FrameLayout(this);
         previewView = new SurfaceView(this);
         surfaceHolder = previewView.getHolder();
         surfaceHolder.setType(SurfaceHolder.SURFACE_TYPE_PUSH_BUFFERS);
         surfaceHolder.addCallback(this);
-        root.addView(previewView, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+        previewFrame.addView(previewView,
+                new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
 
         eyeOverlay = new EyeFocusOverlay(this);
         eyeOverlay.setClickable(false);
-        root.addView(eyeOverlay, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+        previewFrame.addView(eyeOverlay,
+                new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
 
-        statusView = new TextView(this);
-        statusView.setTextColor(Color.WHITE);
-        statusView.setTextSize(13);
-        statusView.setBackgroundColor(0xB8000000);
-        statusView.setPadding(dp(10), dp(5), dp(10), dp(5));
-        statusView.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
-        statusView.setMaxLines(3);
-        statusView.setText("Opening Sony camera...");
-        // Keep the entire HUD clear of the display's bottom edge, where the final
-        // text row was being clipped on the camera's live-view screen.
-        FrameLayout.LayoutParams hud = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
-        hud.setMargins(dp(6), 0, dp(6), dp(20));
-        root.addView(statusView, hud);
+        root.addView(previewFrame, new LinearLayout.LayoutParams(-1, 0, 1.0f));
+        exposureBar = createExposureBar();
+        root.addView(exposureBar, new LinearLayout.LayoutParams(-1, dp(54)));
 
         setContentView(root);
         if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this, "Live View opened. halfPressMagnification=" + halfPressMagnificationEnabled
@@ -754,7 +772,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this,
                 "S1 startup state initialized as released; fallback press requires two consecutive pressed polls");
         if (eyeOverlay != null) eyeOverlay.setVisibility(View.VISIBLE);
-        if (statusView != null) statusView.setVisibility(View.VISIBLE);
+        if (exposureBar != null) exposureBar.setVisibility(View.VISIBLE);
+        handler.removeCallbacks(exposureInfoMonitor);
+        handler.post(exposureInfoMonitor);
         if (photoReviewReturnPending) {
             photoReviewReturnPending = false;
             // Reacquire face/eye coordinates after photo review; remain in full-frame mode.
@@ -794,6 +814,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         deletePressed = false;
         deleteLongPressed = false;
         handler.removeCallbacks(lossMonitor);
+        handler.removeCallbacks(exposureInfoMonitor);
         handler.removeCallbacks(captureKeyMonitor);
         handler.removeCallbacks(playbackKeyMonitor);
         handler.removeCallbacks(halfPressKeyMonitor);
@@ -2469,23 +2490,123 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private void updateStatus(String message) {
+        // Retain the latest operational message for diagnostics, but do not paint
+        // it over the live image. The bottom strip is reserved for exposure data.
         lastStatusMessage = message;
-        String focusText = "L " + scoreText(leftSharpness) + "  R " + scoreText(rightSharpness);
-        String holdText = eyeLossHoldSeconds == 0 ? "HOLD:SHUTTER"
-                : "HOLD:" + eyeLossHoldSeconds + "s";
-        holdText += "  MIN SS:" + EyeFocusSettings.minAutoIsoShutterLabel(
-                minimumShutterSpeedDenominator);
-        String previewText = previewCallbackSeen ? "PV:ANDROID"
-                : (previewSequenceFrameSeen ? "PV:SONY"
-                : (previewSequenceFailed ? "PV:N/A" : "PV:WAIT"));
-        final String controls = shutterSequenceActive
-                ? "S2: PHOTO  |  HOLD: CONTINUOUS  |  RELEASE: STOP"
-                : (halfPressMagnificationEnabled
-                    ? "S1: MAGNIFY  |  PLAY: PHOTO  |  S2: CAPTURE"
-                    : "PLAY: PHOTO  |  S2: CAPTURE  |  MENU: CAMERA");
-        final String text = message + "\n" + focusText + "  |  " + holdText
-                + "  |  " + previewText + "\n" + controls;
-        if (statusView != null) statusView.setText(text);
+    }
+
+    private LinearLayout createExposureBar() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(6), dp(2), dp(6), dp(2));
+        bar.setBackgroundColor(0xFF080808);
+
+        addExposureCell(bar, "SHUTTER", 0);
+        addExposureDivider(bar);
+        addExposureCell(bar, "APERTURE", 1);
+        addExposureDivider(bar);
+        addExposureCell(bar, "EV COMP", 2);
+        addExposureDivider(bar);
+        addExposureCell(bar, "ISO", 3);
+        return bar;
+    }
+
+    private void addExposureCell(LinearLayout bar, String label, int field) {
+        LinearLayout cell = new LinearLayout(this);
+        cell.setOrientation(LinearLayout.VERTICAL);
+        cell.setGravity(Gravity.CENTER);
+
+        TextView title = new TextView(this);
+        title.setText(label);
+        title.setTextColor(0xFF929292);
+        title.setTextSize(9);
+        title.setGravity(Gravity.CENTER);
+        title.setSingleLine(true);
+
+        TextView value = new TextView(this);
+        value.setText("--");
+        value.setTextColor(Color.WHITE);
+        value.setTextSize(15);
+        value.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        value.setGravity(Gravity.CENTER);
+        value.setSingleLine(true);
+
+        cell.addView(title, new LinearLayout.LayoutParams(-2, -2));
+        cell.addView(value, new LinearLayout.LayoutParams(-2, -2));
+
+        if (field == 0) shutterValueView = value;
+        else if (field == 1) apertureValueView = value;
+        else if (field == 2) exposureValueView = value;
+        else isoValueView = value;
+
+        bar.addView(cell, new LinearLayout.LayoutParams(0, -1, 1.0f));
+    }
+
+    private void addExposureDivider(LinearLayout bar) {
+        View divider = new View(this);
+        divider.setBackgroundColor(0xFF303030);
+        bar.addView(divider, new LinearLayout.LayoutParams(dp(1), dp(28)));
+    }
+
+    private void updateExposureInfo() {
+        if (normalCamera == null || cameraEx == null) return;
+
+        Camera.Parameters parameters;
+        try {
+            parameters = normalCamera.getParameters();
+        } catch (Throwable ignored) {
+            return;
+        }
+
+        CameraEx.ParametersModifier modifier;
+        try {
+            modifier = cameraEx.createParametersModifier(parameters);
+        } catch (Throwable ignored) {
+            return;
+        }
+
+        try {
+            Pair<Integer, Integer> speed = modifier.getShutterSpeed();
+            if (shutterValueView != null) shutterValueView.setText(formatShutterSpeed(speed));
+        } catch (Throwable ignored) {}
+
+        try {
+            int aperture = modifier.getAperture();
+            if (apertureValueView != null) apertureValueView.setText(formatAperture(aperture));
+        } catch (Throwable ignored) {}
+
+        try {
+            int iso = modifier.getISOSensitivity();
+            if (isoValueView != null) {
+                isoValueView.setText(iso > 0 && iso < 100000 ? String.valueOf(iso) : "AUTO");
+            }
+        } catch (Throwable ignored) {}
+
+        try {
+            float step = parameters.getExposureCompensationStep();
+            if (step > 0.0f) {
+                float ev = parameters.getExposureCompensation() * step;
+                String value = Math.abs(ev) < 0.05f ? "±0.0" : String.format(Locale.US, "%+.1f", ev);
+                if (exposureValueView != null) exposureValueView.setText(value);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static String formatShutterSpeed(Pair<Integer, Integer> speed) {
+        if (speed == null || speed.first == null || speed.second == null) return "--";
+        int numerator = speed.first.intValue();
+        int denominator = speed.second.intValue();
+        if (numerator <= 0 || denominator <= 0) return "--";
+        if (denominator == 1) return numerator + "\"";
+        if (numerator == 1) return "1/" + denominator;
+        return numerator + "/" + denominator;
+    }
+
+    private static String formatAperture(int aperture) {
+        if (aperture <= 0) return "--";
+        if (aperture % 100 == 0) return "f/" + (aperture / 100);
+        return String.format(Locale.US, "f/%.1f", aperture / 100.0);
     }
 
     private boolean isKey(KeyEvent event, int scalarCode, int androidCode) {
@@ -3028,13 +3149,13 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 if (cameraMenuOpen) {
                     stopHalfPressMagnification("Camera menu opened");
                     if (eyeOverlay != null) eyeOverlay.setVisibility(View.INVISIBLE);
-                    if (statusView != null) statusView.setVisibility(View.INVISIBLE);
+                    if (exposureBar != null) exposureBar.setVisibility(View.INVISIBLE);
                     if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this, "Camera MENU opened; directional and camera keys pass through");
                 } else {
                     if (eyeOverlay != null) eyeOverlay.setVisibility(View.VISIBLE);
-                    if (statusView != null) statusView.setVisibility(View.VISIBLE);
+                    if (exposureBar != null) exposureBar.setVisibility(View.VISIBLE);
                     updateEyeOverlay();
-                    updateStatus(lastStatusMessage);
+                    updateExposureInfo();
                     if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this, "Camera MENU closed; EyeFocus controls resumed");
                 }
             }
