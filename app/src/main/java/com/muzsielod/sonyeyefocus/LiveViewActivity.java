@@ -1903,8 +1903,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         }
 
         currentEye = new Point(eye.x, eye.y);
-        // selectEye returns the same stable Point instance stored above; use
-        // that identity to pair it with the matching prediction for rendering.
+        // The explicit selected-side flag pairs the stable selection with
+        // its corresponding presentation-only prediction.
         currentDisplayEye = selectedLeftSide ? displayLeft : displayRight;
         if (!halfPressMagnificationEnabled || halfShutterHeld) {
             updateEyeMagnification(currentEye);
