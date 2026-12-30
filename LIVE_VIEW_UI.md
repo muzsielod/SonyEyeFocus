@@ -1,8 +1,8 @@
-# Live View exposure-strip update
+# Live View UI and face-bounded eye-marker update
 
 Build identity:
-- Version name: `0.9.44-delete-navigation`
-- Version code: `55`
+- Version name: `0.9.45-face-bounded-eye-markers`
+- Version code: `56`
 - Base: `recovery/known-good-tracking` (the runtime source from the previously tested 0.9.41 recovery build)
 
 ## UI change
@@ -25,17 +25,30 @@ The strip is half-height (27 dp). Each of the four equal fields places its short
 
 Unsupported listener callbacks are caught independently; one unavailable callback should not prevent the remaining exposure fields or the live view from working. Fields remain as `--` until the camera supplies a valid value. ISO is shown as `AUTO` when the camera reports a non-numeric/automatic value.
 
+## Face-bounded eye markers
+
+The selected Sony `FaceInfo.rect` is normalized into the same -1000..1000 coordinate space used by the eye landmarks and is passed to the overlay as the current moving face boundary.
+
+- Raw eye landmarks are constrained to the selected face rectangle before entering the One Euro filters.
+- The filter's retained position and pending-jump state are constrained again on each update, so face-box movement or resizing cannot leave stale eye state outside the current rectangle.
+- Filtered eye positions are constrained before they are used by the eye overlay, sharpness sampling, and selected-eye target.
+- The overlay clamps the entire bracket footprint—not only its centre—inside the mapped face rectangle. It accounts for stroke width and the centre dot, and shrinks the bracket when the detected face is too small for its normal 21 dp size.
+- When no valid face rectangle is available, the eye brackets are suppressed rather than displayed outside an unknown boundary. Native magnification fallback behaviour remains independent.
+
+The One Euro filter coefficients, sensitivity choices, face-selection rules, and Sony face-detection pipeline are unchanged. This is a geometric containment change, not a claim that the firmware's eye landmark detector itself has become more accurate.
+
 ## Physical A7 validation
 
 On the original ILCE-7 with firmware 3.20, verify:
 1. The preview and eye brackets remain visible and aligned above the exposure strip.
-2. The 27 dp bottom strip is completely outside the preview image; all four labels and values fit on one line without covering the subject.
-3. Shutter speed and aperture update when scene brightness or exposure mode changes.
-4. ISO updates in AUTO ISO and manual ISO modes.
-5. EV compensation updates after changing it with the camera controls or menu.
-6. Opening the native camera MENU hides the EyeFocus overlay and exposure strip; closing it restores both and refreshes the readouts.
-7. Still capture, continuous shooting, playback return, and live-view resume continue to work.
-8. In Live View, one short DELETE press returns to the application settings. A second short press within one second (whether received before or after the settings screen resumes) opens the exit confirmation. Selecting YES closes the app task, while NO leaves the app open.
+2. During subject movement, changes in distance, blinks and partial turns, verify that both complete eye brackets remain inside the selected face rectangle; verify that brackets shrink rather than cross its border when the face gets small.
+3. The 27 dp bottom strip is completely outside the preview image; all four labels and values fit on one line without covering the subject.
+4. Shutter speed and aperture update when scene brightness or exposure mode changes.
+5. ISO updates in AUTO ISO and manual ISO modes.
+6. EV compensation updates after changing it with the camera controls or menu.
+7. Opening the native camera MENU hides the EyeFocus overlay and exposure strip; closing it restores both and refreshes the readouts.
+8. Still capture, continuous shooting, playback return, and live-view resume continue to work.
+9. In Live View, one short DELETE press returns to the application settings. A second short press within one second (whether received before or after the settings screen resumes) opens the exit confirmation. Selecting YES closes the app task, while NO leaves the app open.
 
 The preview region is now shorter only by the compact 27 dp bottom strip. Confirm the camera's displayed framing and marker alignment physically; CI compilation cannot validate the camera's surface scaling or Sony listener delivery.
 
