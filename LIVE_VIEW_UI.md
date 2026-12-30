@@ -1,8 +1,8 @@
 # Live View UI and face-bounded eye-marker update
 
 Build identity:
-- Version name: `0.9.45-face-bounded-eye-markers`
-- Version code: `56`
+- Version name: `0.9.46-face-relative-tracking`
+- Version code: `57`
 - Base: `recovery/known-good-tracking` (the runtime source from the previously tested 0.9.41 recovery build)
 
 ## UI change
@@ -36,6 +36,18 @@ The selected Sony `FaceInfo.rect` is normalized into the same -1000..1000 coordi
 - When no valid face rectangle is available, the eye brackets are suppressed rather than displayed outside an unknown boundary. Native magnification fallback behaviour remains independent.
 
 The One Euro filter coefficients, sensitivity choices, face-selection rules, and Sony face-detection pipeline are unchanged. This is a geometric containment change, not a claim that the firmware's eye landmark detector itself has become more accurate.
+
+## Face-relative smoothing and sensor-coordinate mapping
+
+The prior version constrained eye markers to a face rectangle in raw sensor coordinates but drew both using an unrotated direct x/y mapping. Android documents that Camera.Face rectangles and eye landmarks are in sensor orientation, unaffected by display rotation; the face rectangle may also legitimately extend beyond -1000..1000 at the edge of frame. Version 0.9.46 addresses both points:
+
+- Reads CameraInfo for camera 0 and derives the sensor-to-display rotation from its orientation and the device display rotation. The overlay transforms both eye landmarks and all four face-rectangle corners with the same transform before mapping them to screen pixels. It does not change the camera preview orientation.
+- Treats FaceInfo rectangles as normalized sensor coordinates and preserves valid over-range edges; it no longer sends the rectangle corners through the eye-point normalizer or clips them to the nominal range.
+- Rejects eye-point sentinel/out-of-range values rather than interpreting them as preview pixels.
+- Converts each eye landmark to a normalized position relative to the current face rectangle, applies the existing One Euro filter in that face-relative coordinate space, then reconstructs the eye position from the current face rectangle. This makes the marker follow face translation and scale without the old absolute-position filter lag.
+- Keeps the rendered bracket footprint clamped inside the transformed face rectangle.
+
+The display transform is derived from camera metadata and display rotation; confirm on the physical ILCE-7 that it matches the camera's native face box. If the camera's preview pipeline applies a vendor-specific transform not reported through CameraInfo, the new diagnostic log entry records the orientation values so the mapping can be adjusted without changing tracking logic.
 
 ## Physical A7 validation
 
