@@ -126,12 +126,15 @@ final class EyeFocusOverlay extends View {
                                    float faceLeft, float faceTop,
                                    float faceRight, float faceBottom) {
         float stroke = (selected ? 2.2f : 1.5f) * density;
+        // The centre dot also occupies space, so include its radius when
+        // calculating the maximum marker footprint.
+        float minimumFootprint = Math.max(stroke, 3.0f * density);
         float availableSize = Math.min(faceRight - faceLeft,
-                faceBottom - faceTop) - stroke;
+                faceBottom - faceTop) - minimumFootprint;
         if (availableSize <= 0.0f) return;
 
         float size = Math.min(preferredSize, availableSize);
-        float inset = (size + stroke) * 0.5f;
+        float inset = Math.max((size + stroke) * 0.5f, 1.5f * density);
         float minX = faceLeft + inset;
         float maxX = faceRight - inset;
         float minY = faceTop + inset;
