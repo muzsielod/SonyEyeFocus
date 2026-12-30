@@ -11,7 +11,7 @@ This document tracks the latency/tracking work separately from the stable `main`
   - Average and maximum latency are included in the existing performance summary.
 - Kept the existing latest-FaceInfo-only queue. Newer FaceInfo callbacks replace pending samples instead of accumulating a UI-thread backlog.
 - Replaced fixed-alpha eye smoothing with a One Euro-style adaptive filter in the normalized camera coordinate space. The existing two-sample large-jump guard remains.
-- Added a conservative, speed-gated 75 ms constant-velocity prediction, capped to 75 normalized coordinate units. Prediction is disabled for slow/stationary samples.
+- Added cadence-adaptive, speed-gated display prediction (60% of the processed FaceInfo interval, maximum 72 ms). A separate 4 Hz derivative and a 150-unit cap operate only on the display point; the stable One Euro position path and its 1 Hz derivative remain unchanged.
 - Strengthened AUTO eye selection: the existing centre-distance margin is retained, and a switch must be requested by two consecutive samples.
 - Added nearest-face association using face-rectangle IoU when Sony changes FaceInfo IDs. When SUBJECT LOCK is enabled, a geometrically continuous face can inherit the lock under an IoU threshold of 0.25.
 - Added a single latest-desired magnification target slot. While a native request is in flight, newer eye targets replace the pending target. After the callback, a new native command is issued only when the latest target exceeds the existing sensitivity-dependent deadband.
@@ -58,7 +58,17 @@ Build success does not validate Sony firmware behaviour. On an original ILCE-7 r
 5. Capture interaction: single exposure, continuous burst, release during tracking, and tracking resumption.
 6. Portrait/landscape and static targets near the preview edges to assess marker alignment.
 7. Compare delivery-to-process, delivery-to-filter, delivery-to-draw, magnification request count, coalesced target count, and callback latency in opt-in diagnostics.
+8. Inspect `TRACK_SAMPLE` records to align raw Sony eye coordinates, face-relative eye offsets, face-rectangle motion, stable filtered points and display-predicted points against their uptime timestamps. The delivery-to-draw metric starts at the FaceInfo callback and excludes detector/HAL latency before metadata delivery.
 
 ## Refactor decision gate
 
 Consider a larger tracking/rendering refactor only after the above measurements show a persistent bottleneck or after the incremental changes fail to improve perceived tracking. Candidate refactors are a dedicated tracking worker with immutable render snapshots, explicit face association independent of Sony IDs, and a frame-synchronised overlay renderer compatible with the legacy runtime.
+
+
+## Display-prediction and lag diagnostics (0.9.52)
+
+- The display predictor now uses a separate 4 Hz low-pass derivative. The original 1 Hz derivative remains the input to the One Euro cutoff, so the stable eye point is not made more responsive or noisier by this experiment.
+- The predictor-only offset cap is 150 face-relative units. These units are converted back through the current face rectangle, so the preview-pixel displacement scales with face size; they are not 150 full-frame normalized units.
+- Opt-in `TRACK_SAMPLE` records are emitted for each processed face sample. They include sample and callback uptime timestamps, delivery age, sample interval, face-rectangle centre and dimensions, face-centre/size velocity, raw Sony eye points, gated points, face-relative eye offsets, stable points, display points and display lead.
+- The performance summary's FaceInfo-delivery-to-draw measurement covers app-side queueing, processing and UI draw scheduling after `onFaceDetected()`; it cannot measure detector/HAL delay before the callback.
+- The unknown-ID subject-reset threshold is 0.15 IoU when either adjacent ID is unavailable; known-ID changes retain the 0.25 threshold. This is a continuity-versus-reset trade-off and should be checked with two-person crossings and fast pans.

@@ -8,8 +8,8 @@ android {
         applicationId "com.muzsielod.sonyeyefocus"
         minSdkVersion 10
         targetSdkVersion 10
-        versionCode 62
-        versionName "0.9.51-adaptive-prediction-subject-reset"
+        versionCode 63
+        versionName "0.9.52-display-prediction-diagnostics"
     }
 
     compileOptions {

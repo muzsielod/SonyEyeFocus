@@ -122,8 +122,14 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         private Point predicted;
         private Point previousRaw;
         private Point pendingJump;
+        // The slow derivative remains the One Euro filter's input. A separate,
+        // faster derivative is used only for the visual prediction.
         private float velocityX;
         private float velocityY;
+        private float predictionVelocityX;
+        private float predictionVelocityY;
+        private static final float PREDICTION_VELOCITY_CUTOFF_HZ = 4.0f;
+        private static final float MAX_DISPLAY_PREDICTION_OFFSET = 150.0f;
         private long lastAt;
         private long missingSince;
 
@@ -147,6 +153,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 previousRaw = null;
                 pendingJump = null;
                 velocityX = velocityY = 0.0f;
+                predictionVelocityX = predictionVelocityY = 0.0f;
                 lastAt = 0L;
                 return null;
             }
@@ -161,6 +168,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 previousRaw = copy(raw);
                 pendingJump = null;
                 velocityX = velocityY = 0.0f;
+                predictionVelocityX = predictionVelocityY = 0.0f;
                 lastAt = now;
                 predicted = copy(filtered);
                 return copy(filtered);
@@ -173,6 +181,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 previousRaw = copy(raw);
                 pendingJump = null;
                 velocityX = velocityY = 0.0f;
+                predictionVelocityX = predictionVelocityY = 0.0f;
                 lastAt = now;
                 predicted = copy(filtered);
                 return copy(filtered);
@@ -194,6 +203,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     previousRaw = copy(raw);
                     velocityX *= 0.5f;
                     velocityY *= 0.5f;
+                    predictionVelocityX *= 0.5f;
+                    predictionVelocityY *= 0.5f;
                     predicted = predictedPoint(0.0f);
                     return copy(filtered);
                 }
@@ -201,6 +212,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 previousRaw = copy(raw);
                 pendingJump = null;
                 velocityX = velocityY = 0.0f;
+                predictionVelocityX = predictionVelocityY = 0.0f;
                 lastAt = now;
                 predicted = copy(filtered);
                 return copy(filtered);
@@ -226,6 +238,14 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             velocityX += derivativeAlpha * (rawVelocityX - velocityX);
             velocityY += derivativeAlpha * (rawVelocityY - velocityY);
 
+            // Faster prediction-only derivative. The One Euro derivative above
+            // remains at 1 Hz, preserving the stable filtered point behaviour.
+            float predictionDerivativeAlpha = alpha(PREDICTION_VELOCITY_CUTOFF_HZ, dt);
+            predictionVelocityX += predictionDerivativeAlpha
+                    * (rawVelocityX - predictionVelocityX);
+            predictionVelocityY += predictionDerivativeAlpha
+                    * (rawVelocityY - predictionVelocityY);
+
             float cutoffX = minCutoff + beta * Math.abs(velocityX);
             float cutoffY = minCutoff + beta * Math.abs(velocityY);
             float alphaX = alpha(cutoffX, dt);
@@ -235,13 +255,14 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             previousRaw = copy(raw);
             lastAt = now;
 
-            double speed = Math.sqrt((double) velocityX * velocityX
-                    + (double) velocityY * velocityY);
+            double predictionSpeed = Math.sqrt(
+                    (double) predictionVelocityX * predictionVelocityX
+                    + (double) predictionVelocityY * predictionVelocityY);
             // Estimate the presentation lead from the actual interval between
             // processed FaceInfo samples. A busy callback stream needs less
             // prediction than a sparse one; keep a hard 72 ms ceiling.
             float sampleIntervalSeconds = Math.min(0.12f, elapsedMs / 1000.0f);
-            float predictionSeconds = speed >= 90.0
+            float predictionSeconds = predictionSpeed >= 90.0
                     ? sampleIntervalSeconds * 0.6f : 0.0f;
             predicted = predictedPoint(predictionSeconds);
             return copy(filtered);
@@ -253,11 +274,13 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
         private Point predictedPoint(float seconds) {
             if (filtered == null) return null;
-            float offsetX = velocityX * seconds;
-            float offsetY = velocityY * seconds;
+            float offsetX = predictionVelocityX * seconds;
+            float offsetY = predictionVelocityY * seconds;
             double distance = Math.sqrt(offsetX * offsetX + offsetY * offsetY);
-            if (distance > 75.0) {
-                float scale = 75.0f / (float) distance;
+            // These are face-relative units, not full-frame preview units. The
+            // final pixel lead therefore scales with the detected face width.
+            if (distance > MAX_DISPLAY_PREDICTION_OFFSET) {
+                float scale = MAX_DISPLAY_PREDICTION_OFFSET / (float) distance;
                 offsetX *= scale;
                 offsetY *= scale;
             }
@@ -289,6 +312,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             previousRaw = null;
             pendingJump = null;
             velocityX = velocityY = 0.0f;
+            predictionVelocityX = predictionVelocityY = 0.0f;
             lastAt = 0L;
             missingSince = 0L;
         }
@@ -535,6 +559,13 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     private long lastEyeSeenAt;
     private long lastEyeLogAt;
+    // Previous raw FaceInfo geometry for opt-in per-sample lag diagnostics.
+    private long lastTrackingDiagnosticSampleAt;
+    private boolean hasTrackingDiagnosticFaceBaseline;
+    private int lastTrackingDiagnosticCenterX;
+    private int lastTrackingDiagnosticCenterY;
+    private int lastTrackingDiagnosticWidth;
+    private int lastTrackingDiagnosticHeight;
     private int lastEyeX = Integer.MIN_VALUE;
     private int lastEyeY = Integer.MIN_VALUE;
 
@@ -1796,16 +1827,17 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this, "Subject lock acquired: FaceInfo id=" + lockedSubjectFaceId);
         }
 
-        // Sony IDs can be unavailable (-1), so geometry must also detect
-        // transitions from/to an unknown ID. Keep the same 0.25 IoU boundary
-        // used by face association; a lower reset threshold could retain old
-        // filters for a face that association already considers a new subject.
+        // Known-ID changes use the face-association boundary. If either ID is
+        // unknown (including consecutive -1 samples), use a stricter geometry
+        // threshold so a fast-moving continuous face is less likely to reset.
         boolean idChanged = lastTrackedFaceId >= 0 && best.id >= 0
                 && best.id != lastTrackedFaceId;
         boolean idUnavailable = lastTrackedFaceId < 0 || best.id < 0;
         float previousFaceIoU = hasLastTrackedFaceRect ? faceRectIoU(best) : 0.0f;
+        float subjectResetIoUThreshold = idUnavailable ? 0.15f : 0.25f;
         boolean subjectReplaced = (idChanged || idUnavailable)
-                && hasLastTrackedFaceRect && previousFaceIoU < 0.25f;
+                && hasLastTrackedFaceRect
+                && previousFaceIoU < subjectResetIoUThreshold;
         if (subjectReplaced) {
             leftEyeFilter.reset();
             rightEyeFilter.reset();
@@ -1822,10 +1854,13 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             smoothedMagnificationEye = null;
             lastEyeSeenAt = 0L;
             lastEyeX = lastEyeY = Integer.MIN_VALUE;
+            lastTrackingDiagnosticSampleAt = 0L;
+            hasTrackingDiagnosticFaceBaseline = false;
             if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this,
                     "Eye filters reset after subject identity discontinuity: oldId="
                             + lastTrackedFaceId + " newId=" + best.id
-                            + " IoU=" + previousFaceIoU);
+                            + " IoU=" + previousFaceIoU
+                            + " resetThreshold=" + subjectResetIoUThreshold);
         }
         lastTrackedFaceId = best.id;
         lastTrackedFaceAt = now;
@@ -1852,10 +1887,15 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         // Do not snap real eye landmarks to the current face-box edge. Use a
         // loose 15% padded gate to reject unrelated points, then preserve the
         // original point through face-relative filtering.
-        Point rawLeft = gatePointToFace(normalizePoint(best.leftEye), trackedFaceBounds);
-        Point rawRight = gatePointToFace(normalizePoint(best.rightEye), trackedFaceBounds);
+        Point sonyLeft = normalizePoint(best.leftEye);
+        Point sonyRight = normalizePoint(best.rightEye);
+        Point rawLeft = gatePointToFace(sonyLeft, trackedFaceBounds);
+        Point rawRight = gatePointToFace(sonyRight, trackedFaceBounds);
         Point relativeLeft = toFaceRelative(rawLeft, trackedFaceBounds);
         Point relativeRight = toFaceRelative(rawRight, trackedFaceBounds);
+        // Keep ungated Sony-relative offsets for opt-in vendor-lag diagnostics.
+        Point diagnosticRelativeLeft = toFaceRelative(sonyLeft, trackedFaceBounds);
+        Point diagnosticRelativeRight = toFaceRelative(sonyRight, trackedFaceBounds);
         float alpha = sensitivity == EyeFocusSettings.SENS_LOW ? 0.24f
                 : (sensitivity == EyeFocusSettings.SENS_HIGH ? 0.58f : 0.40f);
         Point filteredLeft = fromFaceRelative(
@@ -1885,6 +1925,10 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             smoothedMagnificationEye = null;
             leftSharpness.reset();
             rightSharpness.reset();
+            logTrackingSample(now, best.id, sonyLeft, sonyRight,
+                    rawLeft, rawRight, diagnosticRelativeLeft, diagnosticRelativeRight,
+                    relativeLeft, relativeRight, filteredLeft, filteredRight,
+                    displayLeft, displayRight, null);
             Point fallbackTarget = currentMagnificationTarget(now);
             if ((!halfPressMagnificationEnabled || halfShutterHeld) && fallbackTarget != null) {
                 updateEyeMagnification(fallbackTarget);
@@ -1906,6 +1950,10 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         // The explicit selected-side flag pairs the stable selection with
         // its corresponding presentation-only prediction.
         currentDisplayEye = selectedLeftSide ? displayLeft : displayRight;
+        logTrackingSample(now, best.id, sonyLeft, sonyRight,
+                rawLeft, rawRight, diagnosticRelativeLeft, diagnosticRelativeRight,
+                relativeLeft, relativeRight, filteredLeft, filteredRight,
+                displayLeft, displayRight, currentEye);
         if (!halfPressMagnificationEnabled || halfShutterHeld) {
             updateEyeMagnification(currentEye);
         }
@@ -2477,6 +2525,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         trackedFaceBounds = null;
         currentEye = null;
         currentDisplayEye = null;
+        lastTrackingDiagnosticSampleAt = 0L;
+        hasTrackingDiagnosticFaceBaseline = false;
         leftEyePoint = null;
         rightEyePoint = null;
         leftEyeDisplayPoint = null;
@@ -2496,6 +2546,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         leftEyeDisplayPoint = null;
         rightEyeDisplayPoint = null;
         currentDisplayEye = null;
+        lastTrackingDiagnosticSampleAt = 0L;
+        hasTrackingDiagnosticFaceBaseline = false;
         leftEyeFilter.reset();
         rightEyeFilter.reset();
         lastTrackedFaceId = -1;
@@ -2513,6 +2565,97 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     private static Point copyPoint(Point point) {
         return point == null ? null : new Point(point.x, point.y);
+    }
+
+    private static String pointText(Point point) {
+        return point == null ? "none" : point.x + "," + point.y;
+    }
+
+    private static String pointDeltaText(Point display, Point stable) {
+        if (display == null || stable == null) return "none";
+        return (display.x - stable.x) + "," + (display.y - stable.y);
+    }
+
+    /**
+     * Per-sample trace for offline separation of app-side lag from FaceInfo
+     * metadata lag. This runs only during an explicitly enabled log session.
+     */
+    private void logTrackingSample(long now, int faceId,
+                                   Point sonyLeft, Point sonyRight,
+                                   Point acceptedLeft, Point acceptedRight,
+                                   Point diagnosticRelativeLeft, Point diagnosticRelativeRight,
+                                   Point acceptedRelativeLeft, Point acceptedRelativeRight,
+                                   Point stableLeft, Point stableRight,
+                                   Point displayLeft, Point displayRight,
+                                   Point selectedEye) {
+        if (!AppLog.isLoggingEnabled()) {
+            lastTrackingDiagnosticSampleAt = 0L;
+            hasTrackingDiagnosticFaceBaseline = false;
+            return;
+        }
+
+        Rect bounds = trackedFaceBounds;
+        long sampleIntervalMs = lastTrackingDiagnosticSampleAt > 0L
+                ? Math.max(0L, now - lastTrackingDiagnosticSampleAt) : 0L;
+        int centerX = bounds == null ? 0 : bounds.centerX();
+        int centerY = bounds == null ? 0 : bounds.centerY();
+        int width = bounds == null ? 0 : bounds.width();
+        int height = bounds == null ? 0 : bounds.height();
+        float centerVelocityX = 0.0f;
+        float centerVelocityY = 0.0f;
+        float widthRate = 0.0f;
+        float heightRate = 0.0f;
+        if (bounds != null && hasTrackingDiagnosticFaceBaseline && sampleIntervalMs > 0L) {
+            float scale = 1000.0f / sampleIntervalMs;
+            centerVelocityX = (centerX - lastTrackingDiagnosticCenterX) * scale;
+            centerVelocityY = (centerY - lastTrackingDiagnosticCenterY) * scale;
+            widthRate = (width - lastTrackingDiagnosticWidth) * scale;
+            heightRate = (height - lastTrackingDiagnosticHeight) * scale;
+        }
+
+        long deliveryAgeMs = latestFaceInfoDeliveredAt > 0L
+                ? Math.max(0L, now - latestFaceInfoDeliveredAt) : -1L;
+        String faceText = bounds == null ? "none"
+                : centerX + "," + centerY + " size=" + width + "x" + height;
+        String selectedSide = selectedEye == null ? "none" : (selectedLeftSide ? "L" : "R");
+        AppLog.writeEvent(this,
+                "TRACK_SAMPLE sampleUptimeMs=" + now
+                        + " deliveredUptimeMs=" + latestFaceInfoDeliveredAt
+                        + " deliveryAgeMs=" + deliveryAgeMs
+                        + " sampleIntervalMs=" + sampleIntervalMs
+                        + " faceId=" + faceId
+                        + " faceCenterSize=" + faceText
+                        + " faceCenterVelocity=" + Math.round(centerVelocityX)
+                        + "," + Math.round(centerVelocityY)
+                        + " faceSizeRate=" + Math.round(widthRate)
+                        + "," + Math.round(heightRate)
+                        + " leftSony=" + pointText(sonyLeft)
+                        + " leftGate=" + pointText(acceptedLeft)
+                        + " leftRelSony=" + pointText(diagnosticRelativeLeft)
+                        + " leftRelGate=" + pointText(acceptedRelativeLeft)
+                        + " leftStable=" + pointText(stableLeft)
+                        + " leftDisplay=" + pointText(displayLeft)
+                        + " leftDisplayLead=" + pointDeltaText(displayLeft, stableLeft)
+                        + " rightSony=" + pointText(sonyRight)
+                        + " rightGate=" + pointText(acceptedRight)
+                        + " rightRelSony=" + pointText(diagnosticRelativeRight)
+                        + " rightRelGate=" + pointText(acceptedRelativeRight)
+                        + " rightStable=" + pointText(stableRight)
+                        + " rightDisplay=" + pointText(displayRight)
+                        + " rightDisplayLead=" + pointDeltaText(displayRight, stableRight)
+                        + " selected=" + selectedSide
+                        + " preview=" + previewWidth + "x" + previewHeight);
+
+        lastTrackingDiagnosticSampleAt = now;
+        if (bounds != null) {
+            hasTrackingDiagnosticFaceBaseline = true;
+            lastTrackingDiagnosticCenterX = centerX;
+            lastTrackingDiagnosticCenterY = centerY;
+            lastTrackingDiagnosticWidth = width;
+            lastTrackingDiagnosticHeight = height;
+        } else {
+            hasTrackingDiagnosticFaceBaseline = false;
+        }
     }
 
     private SharpnessMeter selectedSharpnessMeter() {

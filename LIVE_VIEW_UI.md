@@ -1,8 +1,8 @@
 # Live View UI and face-bounded eye-marker update
 
 Build identity:
-- Version name: `0.9.51-adaptive-prediction-subject-reset`
-- Version code: `62`
+- Version name: `0.9.52-display-prediction-diagnostics`
+- Version code: `63`
 - Base: `recovery/known-good-tracking` (the runtime source from the previously tested 0.9.41 recovery build)
 
 ## UI change
@@ -34,12 +34,13 @@ Version 0.9.49 aligns the eye-point validity gate and overlay clipping to the sa
 - Shrinks each bracket as its centre approaches the padded envelope boundary, keeping the marker recognisable near the edge. A 9 dp floor is used; any remaining overflow is clipped by the same padded envelope.
 - Lowers the point-equivalence threshold from 3 to 2 normalized units so two close eye landmarks are less likely to be treated as identical.
 - Suppresses velocity prediction when the predicted face-relative point would leave the +/-1300 range accepted by the 15% gate. It holds the last filtered point instead of allowing a one-frame overshoot.
-- Separates stable filtered eye coordinates from presentation-only predicted coordinates. Stable coordinates drive AUTO eye selection, sharpness sampling, and native magnification; prediction is used only to position the visible brackets. Its lead scales to 60% of the observed FaceInfo processing interval, capped at 120 ms (72 ms maximum prediction), and remains disabled below the existing motion-speed threshold.
+- Separates stable filtered eye coordinates from presentation-only predicted coordinates. Stable coordinates drive AUTO eye selection, sharpness sampling, and native magnification; prediction is used only to position the visible brackets. Its lead scales to 60% of the observed FaceInfo processing interval, capped at 120 ms (72 ms maximum prediction), and remains disabled below the existing motion-speed threshold. A separate 4 Hz derivative and 150-unit face-relative offset cap apply only to display prediction; the stable One Euro filter retains its original 1 Hz derivative and position coefficients.
 - Keeps the raw Sony face rectangle as the sole geometry for point gating, both directions of the face-relative transform, face-centre fallback, and face-ID/IoU association. It is not smoothed in the tracking path.
-- Resets the eye filters and sharpness history when the FaceInfo ID changes, or either ID is unavailable, and the new raw rectangle has IoU below 0.25 with the previous one. This matches the existing subject-association boundary and preserves state across ID churn with geometric continuity.
+- Resets the eye filters and sharpness history when a known FaceInfo ID changes and IoU is below 0.25, or when either ID is unavailable and IoU is below 0.15. The stricter unknown-ID threshold reduces resets caused by fast motion when Sony does not provide a stable ID.
 - Tracks the selected eye's side explicitly instead of relying on Point object identity when pairing the stable selection with its presentation-only prediction.
 - Quantises marker sizing in 2 dp increments, including near-edge fitting, to suppress residual visual breathing while keeping the clip bound tied to the current raw padded face rectangle.
 - Reuses an activity-side padded-rectangle scratch object; the overlay makes one defensive copy per target update.
+- During opt-in logging, emits one `TRACK_SAMPLE` record per processed face sample with callback timestamps, delivery age, raw/gated eye coordinates, face-relative offsets, face-centre/size velocity, stable positions and displayed positions. The `delivery->draw` performance metric measures only from the FaceInfo callback onward; it cannot expose detection/HAL latency before callback delivery.
 - Retains the 300 ms per-eye missing-landmark grace period and the existing face-relative One Euro filter, sensitivity coefficients, spike-confirmation threshold, face-selection rules, and Sony detection pipeline.
 
 The padded envelope means a bracket may extend slightly beyond the raw Sony face rectangle, but never beyond the shared 15% tracking envelope. This deliberate tolerance keeps landmarks near a tight or jittering Sony rectangle visible without snapping their centres to the edge.
