@@ -726,7 +726,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
         root.addView(previewFrame, new LinearLayout.LayoutParams(-1, 0, 1.0f));
         exposureBar = createExposureBar();
-        root.addView(exposureBar, new LinearLayout.LayoutParams(-1, dp(54)));
+        root.addView(exposureBar, new LinearLayout.LayoutParams(-1, dp(27)));
 
         setContentView(root);
         if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this, "Live View opened. halfPressMagnification=" + halfPressMagnificationEnabled
@@ -2486,14 +2486,14 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(6), dp(2), dp(6), dp(2));
+        bar.setPadding(dp(4), 0, dp(4), 0);
         bar.setBackgroundColor(0xFF080808);
 
         addExposureCell(bar, "SHUTTER", 0);
         addExposureDivider(bar);
         addExposureCell(bar, "APERTURE", 1);
         addExposureDivider(bar);
-        addExposureCell(bar, "EV COMP", 2);
+        addExposureCell(bar, "EV", 2);
         addExposureDivider(bar);
         addExposureCell(bar, "ISO", 3);
         return bar;
@@ -2501,25 +2501,28 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     private void addExposureCell(LinearLayout bar, String label, int field) {
         LinearLayout cell = new LinearLayout(this);
-        cell.setOrientation(LinearLayout.VERTICAL);
+        cell.setOrientation(LinearLayout.HORIZONTAL);
         cell.setGravity(Gravity.CENTER);
+        cell.setPadding(dp(1), 0, dp(1), 0);
 
         TextView title = new TextView(this);
         title.setText(label);
         title.setTextColor(0xFF929292);
-        title.setTextSize(9);
-        title.setGravity(Gravity.CENTER);
+        title.setTextSize(8);
+        title.setGravity(Gravity.CENTER_VERTICAL);
         title.setSingleLine(true);
 
         TextView value = new TextView(this);
         value.setText("--");
         value.setTextColor(Color.WHITE);
-        value.setTextSize(15);
+        value.setTextSize(12);
         value.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        value.setGravity(Gravity.CENTER);
+        value.setGravity(Gravity.CENTER_VERTICAL);
         value.setSingleLine(true);
 
-        cell.addView(title, new LinearLayout.LayoutParams(-2, -2));
+        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(-2, -2);
+        titleParams.rightMargin = dp(3);
+        cell.addView(title, titleParams);
         cell.addView(value, new LinearLayout.LayoutParams(-2, -2));
 
         if (field == 0) shutterValueView = value;
@@ -2533,7 +2536,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private void addExposureDivider(LinearLayout bar) {
         View divider = new View(this);
         divider.setBackgroundColor(0xFF303030);
-        bar.addView(divider, new LinearLayout.LayoutParams(dp(1), dp(28)));
+        bar.addView(divider, new LinearLayout.LayoutParams(dp(1), dp(18)));
     }
 
     private void registerExposureListeners() {
