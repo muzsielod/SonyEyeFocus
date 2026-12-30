@@ -22,8 +22,6 @@ final class EyeFocusOverlay extends View {
     private Point rightEye;
     private Point selectedEye;
     private Rect faceBounds;
-    private int sensorToDisplayRotation;
-    private boolean mirrorSensorCoordinates;
     private boolean magnified;
     private boolean manual;
     private boolean leftAvailable;
@@ -67,48 +65,6 @@ final class EyeFocusOverlay extends View {
         invalidate();
     }
 
-    void setSensorToDisplayTransform(int clockwiseRotation, boolean mirror) {
-        int normalized = ((clockwiseRotation % 360) + 360) % 360;
-        if (normalized != 0 && normalized != 90
-                && normalized != 180 && normalized != 270) normalized = 0;
-        sensorToDisplayRotation = normalized;
-        mirrorSensorCoordinates = mirror;
-        invalidate();
-    }
-
-    private Point toDisplayCoordinates(Point sensorPoint) {
-        if (sensorPoint == null) return null;
-        int x = mirrorSensorCoordinates ? -sensorPoint.x : sensorPoint.x;
-        int y = sensorPoint.y;
-        switch (sensorToDisplayRotation) {
-            case 90: return new Point(-y, x);
-            case 180: return new Point(-x, -y);
-            case 270: return new Point(y, -x);
-            default: return new Point(x, y);
-        }
-    }
-
-    private Rect faceBoundsInDisplayCoordinates() {
-        if (faceBounds == null) return null;
-        Point[] corners = new Point[] {
-                toDisplayCoordinates(new Point(faceBounds.left, faceBounds.top)),
-                toDisplayCoordinates(new Point(faceBounds.right, faceBounds.top)),
-                toDisplayCoordinates(new Point(faceBounds.left, faceBounds.bottom)),
-                toDisplayCoordinates(new Point(faceBounds.right, faceBounds.bottom))
-        };
-        int left = Integer.MAX_VALUE;
-        int top = Integer.MAX_VALUE;
-        int right = Integer.MIN_VALUE;
-        int bottom = Integer.MIN_VALUE;
-        for (int i = 0; i < corners.length; i++) {
-            left = Math.min(left, corners[i].x);
-            top = Math.min(top, corners[i].y);
-            right = Math.max(right, corners[i].x);
-            bottom = Math.max(bottom, corners[i].y);
-        }
-        return new Rect(left, top, right, bottom);
-    }
-
     private static boolean samePoint(Point a, Point b) {
         return a != null && b != null && Math.abs(a.x - b.x) < 3 && Math.abs(a.y - b.y) < 3;
     }
@@ -137,33 +93,29 @@ final class EyeFocusOverlay extends View {
                 || faceBounds.right <= faceBounds.left
                 || faceBounds.bottom <= faceBounds.top) return;
 
-        Rect displayBounds = faceBoundsInDisplayCoordinates();
-        if (displayBounds == null || displayBounds.right <= displayBounds.left
-                || displayBounds.bottom <= displayBounds.top) return;
-
+        // Sony supplies the face rectangle and eye landmarks together in
+        // FaceInfo. Keep their axes unchanged: an Android CameraInfo rotation
+        // can disagree with the CameraEx preview path and swap the eyes
+        // vertically relative to the camera's native face-detection frame.
         float markerSize = 21.0f * density;
-        float faceLeft = mapX(displayBounds.left);
-        float faceTop = mapY(displayBounds.top);
-        float faceRight = mapX(displayBounds.right);
-        float faceBottom = mapY(displayBounds.bottom);
+        float faceLeft = mapX(faceBounds.left);
+        float faceTop = mapY(faceBounds.top);
+        float faceRight = mapX(faceBounds.right);
+        float faceBottom = mapY(faceBounds.bottom);
 
-        Point displaySelected = toDisplayCoordinates(selectedEye);
-        Point displayLeft = toDisplayCoordinates(leftEye);
-        Point displayRight = toDisplayCoordinates(rightEye);
-
-        if (displayLeft != null && !samePoint(displayLeft, displaySelected)) {
-            drawEyeInsideFace(canvas, displayLeft, markerSize, false,
+        if (leftEye != null && !samePoint(leftEye, selectedEye)) {
+            drawEyeInsideFace(canvas, leftEye, markerSize, false,
                     leftAvailable, leftGood, faceLeft, faceTop, faceRight, faceBottom);
         }
-        if (displayRight != null && !samePoint(displayRight, displaySelected)) {
-            drawEyeInsideFace(canvas, displayRight, markerSize, false,
+        if (rightEye != null && !samePoint(rightEye, selectedEye)) {
+            drawEyeInsideFace(canvas, rightEye, markerSize, false,
                     rightAvailable, rightGood, faceLeft, faceTop, faceRight, faceBottom);
         }
 
         boolean selectedIsLeft = samePoint(selectedEye, leftEye);
         boolean hasScore = selectedIsLeft ? leftAvailable : rightAvailable;
         boolean isSharp = selectedIsLeft ? leftGood : rightGood;
-        drawEyeInsideFace(canvas, displaySelected, markerSize, true,
+        drawEyeInsideFace(canvas, selectedEye, markerSize, true,
                 selectedAvailable || hasScore, selectedGood || isSharp,
                 faceLeft, faceTop, faceRight, faceBottom);
     }

@@ -1,8 +1,8 @@
 # Live View UI and face-bounded eye-marker update
 
 Build identity:
-- Version name: `0.9.46-face-relative-tracking`
-- Version code: `57`
+- Version name: `0.9.47-native-faceinfo-axes`
+- Version code: `58`
 - Base: `recovery/known-good-tracking` (the runtime source from the previously tested 0.9.41 recovery build)
 
 ## UI change
@@ -37,17 +37,17 @@ The selected Sony `FaceInfo.rect` is normalized into the same -1000..1000 coordi
 
 The One Euro filter coefficients, sensitivity choices, face-selection rules, and Sony face-detection pipeline are unchanged. This is a geometric containment change, not a claim that the firmware's eye landmark detector itself has become more accurate.
 
-## Face-relative smoothing and sensor-coordinate mapping
+## Face-relative smoothing and FaceInfo coordinate alignment
 
-The prior version constrained eye markers to a face rectangle in raw sensor coordinates but drew both using an unrotated direct x/y mapping. Android documents that Camera.Face rectangles and eye landmarks are in sensor orientation, unaffected by display rotation; the face rectangle may also legitimately extend beyond -1000..1000 at the edge of frame. Version 0.9.46 addresses both points:
+The physical ILCE-7 test of 0.9.46 showed the eye brackets outside the native face-detection frame and arranged vertically. Version 0.9.46 introduced a 90°/270° transform derived from Android `Camera.CameraInfo`. That transform did not match the Sony `CameraEx` preview path on the camera, so it has been removed.
 
-- Reads CameraInfo for camera 0 and derives the sensor-to-display rotation from its orientation and the device display rotation. The overlay transforms both eye landmarks and all four face-rectangle corners with the same transform before mapping them to screen pixels. It does not change the camera preview orientation.
-- Treats FaceInfo rectangles as normalized sensor coordinates and preserves valid over-range edges; it no longer sends the rectangle corners through the eye-point normalizer or clips them to the nominal range.
-- Rejects eye-point sentinel/out-of-range values rather than interpreting them as preview pixels.
-- Converts each eye landmark to a normalized position relative to the current face rectangle, applies the existing One Euro filter in that face-relative coordinate space, then reconstructs the eye position from the current face rectangle. This makes the marker follow face translation and scale without the old absolute-position filter lag.
-- Keeps the rendered bracket footprint clamped inside the transformed face rectangle.
+- Passes the Sony `FaceInfo.rect`, `leftEye`, and `rightEye` coordinates through without an additional rotation or mirror. The overlay uses the same axes for the face rectangle and both eye landmarks, preserving their relative geometry.
+- Does not infer the preview orientation from Android `CameraInfo`. The app does not set `Camera.setDisplayOrientation()`, and the legacy camera metadata alone does not establish the transform used by Sony's vendor-managed preview.
+- Preserves valid face-rectangle edges beyond the nominal -1000..1000 range; eye-landmark values outside that range are still rejected as unsupported metadata.
+- Converts each eye landmark to normalized coordinates relative to the current face rectangle, applies the existing One Euro filter in that face-relative space, and maps the result back through the current rectangle.
+- Keeps the full rendered bracket footprint—including stroke and centre dot—inside the mapped `FaceInfo.rect`.
 
-The display transform is derived from camera metadata and display rotation; confirm on the physical ILCE-7 that it matches the camera's native face box. If the camera's preview pipeline applies a vendor-specific transform not reported through CameraInfo, the new diagnostic log entry records the orientation values so the mapping can be adjusted without changing tracking logic.
+This removes the unverified axis swap. Physical validation is still required to confirm that the raw Sony metadata axes now align with the native A7 face frame across subject movement and distance changes.
 
 ## Physical A7 validation
 

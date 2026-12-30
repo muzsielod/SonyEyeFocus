@@ -443,10 +443,10 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private volatile Point leftEyeForSharpness;
     private volatile Point rightEyeForSharpness;
     private Rect trackedFaceBounds;
-    // FaceInfo landmarks are in sensor coordinates. Convert them to the same
-    // display orientation used by the viewfinder before drawing the overlay.
-    private int faceDisplayOrientation;
-    private boolean faceMetadataMirror;
+    // Keep Sony FaceInfo rectangles and eye landmarks in their supplied
+    // coordinate system throughout filtering and overlay rendering. The legacy
+    // Android CameraInfo orientation is not a reliable transform contract for
+    // the vendor-managed CameraEx preview on this camera.
     private final EyePointFilter leftEyeFilter = new EyePointFilter();
     private final EyePointFilter rightEyeFilter = new EyePointFilter();
     private int lastTrackedFaceId = -1;
@@ -872,7 +872,6 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             if (cameraEx == null) throw new IllegalStateException("CameraEx.open returned null");
             normalCamera = cameraEx.getNormalCamera();
             if (normalCamera == null) throw new IllegalStateException("getNormalCamera returned null");
-            configureFaceMetadataTransform();
             disableCameraAutoReview();
             enableNativeDirectShutter();
             registerExposureListeners();
@@ -1938,46 +1937,6 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         int x = bounds.centerX() + Math.round(relative.x * bounds.width() / 2000.0f);
         int y = bounds.centerY() + Math.round(relative.y * bounds.height() / 2000.0f);
         return clampPointToFace(new Point(x, y), bounds);
-    }
-
-    private void configureFaceMetadataTransform() {
-        faceDisplayOrientation = 0;
-        faceMetadataMirror = false;
-        try {
-            Camera.CameraInfo info = new Camera.CameraInfo();
-            Camera.getCameraInfo(0, info);
-            int displayDegrees;
-            switch (getWindowManager().getDefaultDisplay().getRotation()) {
-                case android.view.Surface.ROTATION_90: displayDegrees = 90; break;
-                case android.view.Surface.ROTATION_180: displayDegrees = 180; break;
-                case android.view.Surface.ROTATION_270: displayDegrees = 270; break;
-                default: displayDegrees = 0; break;
-            }
-            faceMetadataMirror = info.facing == Camera.CameraInfo.CAMERA_FACING_FRONT;
-            if (faceMetadataMirror) {
-                int rotation = (info.orientation + displayDegrees) % 360;
-                faceDisplayOrientation = (360 - rotation) % 360;
-            } else {
-                faceDisplayOrientation = (info.orientation - displayDegrees + 360) % 360;
-            }
-            if (eyeOverlay != null) {
-                eyeOverlay.setSensorToDisplayTransform(
-                        faceDisplayOrientation, faceMetadataMirror);
-            }
-            if (AppLog.isLoggingEnabled()) {
-                AppLog.writeEvent(this, "FaceInfo sensor-to-preview transform: cameraFacing="
-                        + info.facing + " sensorOrientation=" + info.orientation
-                        + " displayRotation=" + displayDegrees
-                        + " appliedRotation=" + faceDisplayOrientation
-                        + " mirror=" + faceMetadataMirror
-                        + " preview=" + previewWidth + "x" + previewHeight);
-            }
-        } catch (Throwable error) {
-            if (AppLog.isLoggingEnabled()) {
-                AppLog.writeWarning(this, "Could not read CameraInfo for FaceInfo transform; "
-                        + "using unrotated sensor coordinates: " + error);
-            }
-        }
     }
 
     private void capture() {

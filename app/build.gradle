@@ -8,8 +8,8 @@ android {
         applicationId "com.muzsielod.sonyeyefocus"
         minSdkVersion 10
         targetSdkVersion 10
-        versionCode 57
-        versionName "0.9.46-face-relative-tracking"
+        versionCode 58
+        versionName "0.9.47-native-faceinfo-axes"
     }
 
     compileOptions {
