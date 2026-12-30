@@ -5,6 +5,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Point;
+import android.graphics.Rect;
 import android.os.SystemClock;
 import android.view.View;
 
@@ -20,6 +21,7 @@ final class EyeFocusOverlay extends View {
     private Point leftEye;
     private Point rightEye;
     private Point selectedEye;
+    private Rect faceBounds;
     private boolean magnified;
     private boolean manual;
     private boolean leftAvailable;
@@ -37,7 +39,8 @@ final class EyeFocusOverlay extends View {
         setWillNotDraw(false);
     }
 
-    void setTargets(Point left, Point right, Point selected, boolean isMagnified,
+    void setTargets(Point left, Point right, Point selected, Rect face,
+                    boolean isMagnified,
                     boolean isManual, int zoomCenterX, int zoomCenterY, int zoomFactor,
                     boolean hasLeftScore, boolean leftIsSharp, float leftValue,
                     boolean hasRightScore, boolean rightIsSharp, float rightValue,
@@ -49,6 +52,7 @@ final class EyeFocusOverlay extends View {
         leftEye = left;
         rightEye = right;
         selectedEye = selected;
+        faceBounds = face == null ? null : new Rect(face);
         magnified = isMagnified;
         manual = isManual;
         leftAvailable = hasLeftScore;
@@ -83,23 +87,64 @@ final class EyeFocusOverlay extends View {
         // During native magnification the eye marker can be misleading because the
         // camera's zoomed preview and FaceInfo coordinates do not share a stable
         // display transform on every camera orientation. Keep the zoom area clear.
-        if (magnified || selectedEye == null) return;
+        // Eye brackets are meaningful only while a valid selected face rectangle
+        // is available. Never draw eye markers outside (or independently of) it.
+        if (magnified || selectedEye == null || faceBounds == null
+                || faceBounds.right <= faceBounds.left
+                || faceBounds.bottom <= faceBounds.top) return;
 
         float markerSize = 21.0f * density;
+        float faceLeft = mapX(faceBounds.left);
+        float faceTop = mapY(faceBounds.top);
+        float faceRight = mapX(faceBounds.right);
+        float faceBottom = mapY(faceBounds.bottom);
+
         if (leftEye != null && !samePoint(leftEye, selectedEye)) {
-            drawEye(canvas, mapX(leftEye.x), mapY(leftEye.y), markerSize,
-                    false, leftAvailable, leftGood);
+            drawEyeInsideFace(canvas, leftEye, markerSize, false,
+                    leftAvailable, leftGood, faceLeft, faceTop, faceRight, faceBottom);
         }
         if (rightEye != null && !samePoint(rightEye, selectedEye)) {
-            drawEye(canvas, mapX(rightEye.x), mapY(rightEye.y), markerSize,
-                    false, rightAvailable, rightGood);
+            drawEyeInsideFace(canvas, rightEye, markerSize, false,
+                    rightAvailable, rightGood, faceLeft, faceTop, faceRight, faceBottom);
         }
 
         boolean selectedIsLeft = samePoint(selectedEye, leftEye);
         boolean hasScore = selectedIsLeft ? leftAvailable : rightAvailable;
         boolean isSharp = selectedIsLeft ? leftGood : rightGood;
-        drawEye(canvas, mapX(selectedEye.x), mapY(selectedEye.y), markerSize,
-                true, selectedAvailable || hasScore, selectedGood || isSharp);
+        drawEyeInsideFace(canvas, selectedEye, markerSize, true,
+                selectedAvailable || hasScore, selectedGood || isSharp,
+                faceLeft, faceTop, faceRight, faceBottom);
+    }
+
+    /**
+     * Clamp the whole bracket, including its stroke, to the current face rectangle.
+     * If the face is small in the preview, shrink the bracket rather than letting
+     * it spill across the face boundary.
+     */
+    private void drawEyeInsideFace(Canvas canvas, Point eye, float preferredSize,
+                                   boolean selected, boolean hasScore, boolean isSharp,
+                                   float faceLeft, float faceTop,
+                                   float faceRight, float faceBottom) {
+        float stroke = (selected ? 2.2f : 1.5f) * density;
+        float availableSize = Math.min(faceRight - faceLeft,
+                faceBottom - faceTop) - stroke;
+        if (availableSize <= 0.0f) return;
+
+        float size = Math.min(preferredSize, availableSize);
+        float inset = (size + stroke) * 0.5f;
+        float minX = faceLeft + inset;
+        float maxX = faceRight - inset;
+        float minY = faceTop + inset;
+        float maxY = faceBottom - inset;
+        if (minX > maxX || minY > maxY) return;
+
+        float x = clamp(mapX(eye.x), minX, maxX);
+        float y = clamp(mapY(eye.y), minY, maxY);
+        drawEye(canvas, x, y, size, selected, hasScore, isSharp);
+    }
+
+    private static float clamp(float value, float minimum, float maximum) {
+        return Math.max(minimum, Math.min(maximum, value));
     }
 
     private void drawEye(Canvas canvas, float x, float y, float size,
