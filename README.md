@@ -10,7 +10,7 @@ The target camera is the original ILCE-7 running firmware 3.20 in the Sony PlayM
 - **Target firmware:** 3.20
 - **Runtime:** Sony PlayMemories / Scalar Android environment
 - **Installation:** PMCA-RE
-- **Current app version:** 0.9.40 (version code 51)
+- **Current app version:** 0.9.42 (version code 53)
 
 Compatibility with other camera models or firmware versions is not guaranteed.
 
@@ -60,7 +60,7 @@ Magnification is performed by the camera's native preview-magnification API. The
 - The Sony preview worker reuses its compressed-frame buffer and a small eye-region pixel buffer to reduce per-frame allocation and JNI pixel-read overhead.
 - If Android recreates the preview surface while CameraEx remains open, EyeFocus restarts the preview after the previous asynchronous preview-reader shutdown completes.
 - The Sony sharpness-preview fallback is re-armed after each still-capture preview restart, so a body that omits Android preview callbacks can resume eye-sharpness feedback after a photograph.
-- Displays separate left- and right-eye sharpness scores in the Live View status area.
+- Uses the left- and right-eye sharpness estimates to colour-code the eye markers; detailed scores remain available in opt-in diagnostics.
 - Colour-codes the eye markers: green indicates the current sharpness estimate has reached the app's threshold; amber indicates tracking / not currently classified as sharp; purple marks the secondary eye.
 
 This is a live-preview estimate, not a guarantee of focus on the final photograph. It can be affected by subject detail, motion, lighting, preview compression, and the camera's preview pipeline.
@@ -109,11 +109,20 @@ This is **not** the newer ISO Auto Min. SS V12 API, which is not available in th
 
 The in-app viewer displays the camera-provided preview, not a full-resolution editor or replacement for the camera's normal playback application.
 
-### Live View status display
+### Live View exposure strip
 
-The compact three-line status HUD shows the current state message, left/right sharpness scores, eye-loss hold time, selected minimum-shutter value, preview-source status, and the physical-control hints. Its reduced text size and bottom inset are intended to keep the full footer visible on the camera display.
+The live image and eye overlay occupy the preview region. A separate opaque black strip below the image displays four camera-style exposure readouts:
 
-Pressing the camera's **MENU** key opens the camera menu. EyeFocus hides its overlay and status HUD while the native menu is open, then restores them when the menu is closed.
+- **SHUTTER** — current shutter speed.
+- **APERTURE** — current f-number.
+- **EV COMP** — exposure compensation in EV.
+- **ISO** — current ISO value, or AUTO when the camera reports automatic ISO.
+
+The translucent multi-line status panel has been removed from the image area, so it no longer hides part of the scene or suggests a smaller framing window. The exposure values are read once when live view starts and refreshed from Sony aperture, shutter-speed, ISO and setting-change callbacks. They are also refreshed when the camera menu closes; the app does not poll camera parameters on every FaceInfo update.
+
+The separate strip reserves a fixed 54 dp row below the preview. Check the preview framing on the physical camera after installation, since the usable image region is now above this row rather than underneath a text overlay.
+
+Pressing the camera's **MENU** key opens the camera menu. EyeFocus hides its eye overlay and exposure strip while the native menu is open, then restores them when the menu is closed.
 
 ### Opt-in diagnostic logging
 
