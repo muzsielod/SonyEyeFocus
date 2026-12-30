@@ -118,6 +118,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private static final class EyePointFilter {
         private static final long MISSING_EYE_GRACE_MS = 300L;
         private Point filtered;
+        // Prediction is kept separate so only the visual overlay consumes it.
+        private Point predicted;
         private Point previousRaw;
         private Point pendingJump;
         private float velocityX;
@@ -127,16 +129,21 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
         synchronized Point update(Point raw, long now, float sensitivityAlpha) {
             if (raw == null) {
-                if (filtered == null) return null;
+                if (filtered == null) {
+                    predicted = null;
+                    return null;
+                }
                 if (missingSince == 0L) missingSince = now;
                 if (now - missingSince <= MISSING_EYE_GRACE_MS) {
-                    // Hold the most recent relative eye position briefly through
-                    // blinks/vendor metadata gaps. Do not extrapolate while blind.
+                    // Hold both stable and visual positions through a brief
+                    // metadata gap. Never extrapolate while the eye is missing.
+                    predicted = copy(filtered);
                     return copy(filtered);
                 }
                 // Expire once after the grace window; keep missingSince set so
                 // repeated null callbacks do not restart the hold interval.
                 filtered = null;
+                predicted = null;
                 previousRaw = null;
                 pendingJump = null;
                 velocityX = velocityY = 0.0f;
@@ -155,6 +162,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 pendingJump = null;
                 velocityX = velocityY = 0.0f;
                 lastAt = now;
+                predicted = copy(filtered);
                 return copy(filtered);
             }
 
@@ -166,6 +174,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 pendingJump = null;
                 velocityX = velocityY = 0.0f;
                 lastAt = now;
+                predicted = copy(filtered);
                 return copy(filtered);
             }
             float dt = Math.max(0.001f, Math.min(0.5f, elapsedMs / 1000.0f));
@@ -185,13 +194,15 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     previousRaw = copy(raw);
                     velocityX *= 0.5f;
                     velocityY *= 0.5f;
-                    return predictedPoint(0.0f);
+                    predicted = predictedPoint(0.0f);
+                    return copy(filtered);
                 }
                 filtered = copy(raw);
                 previousRaw = copy(raw);
                 pendingJump = null;
                 velocityX = velocityY = 0.0f;
                 lastAt = now;
+                predicted = copy(filtered);
                 return copy(filtered);
             }
 
@@ -227,7 +238,12 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             double speed = Math.sqrt((double) velocityX * velocityX
                     + (double) velocityY * velocityY);
             float predictionSeconds = speed >= 90.0 ? 0.075f : 0.0f;
-            return predictedPoint(predictionSeconds);
+            predicted = predictedPoint(predictionSeconds);
+            return copy(filtered);
+        }
+
+        synchronized Point displayPoint() {
+            return copy(predicted == null ? filtered : predicted);
         }
 
         private Point predictedPoint(float seconds) {
@@ -264,6 +280,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
         synchronized void reset() {
             filtered = null;
+            predicted = null;
             previousRaw = null;
             pendingJump = null;
             velocityX = velocityY = 0.0f;
@@ -467,11 +484,19 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private int previewSequenceErrors;
     private boolean cameraReleasePending;
 
+    // Stable filtered points drive selection, sharpness and magnification.
     private volatile Point leftEyePoint;
     private volatile Point rightEyePoint;
     private volatile Point leftEyeForSharpness;
     private volatile Point rightEyeForSharpness;
+    // Predicted points are presentation-only: they position visible brackets
+    // slightly ahead without steering selection, sharpness or camera commands.
+    private volatile Point leftEyeDisplayPoint;
+    private volatile Point rightEyeDisplayPoint;
+    private volatile Point currentDisplayEye;
     private Rect trackedFaceBounds;
+    // Reused scratch rectangle; EyeFocusOverlay takes its one defensive copy.
+    private final Rect paddedFaceBoundsScratch = new Rect();
     // Keep Sony FaceInfo rectangles and eye landmarks in their supplied
     // coordinate system throughout filtering and overlay rendering. The legacy
     // Android CameraInfo orientation is not a reliable transform contract for
@@ -1763,6 +1788,30 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this, "Subject lock acquired: FaceInfo id=" + lockedSubjectFaceId);
         }
 
+        // Reset per-eye history only for a genuine subject change. Sony sometimes
+        // changes FaceInfo IDs while the same face remains geometrically continuous;
+        // retain the filters in that case, using the same raw-rectangle IoU threshold
+        // as the existing subject association logic.
+        if (lastTrackedFaceId >= 0 && best.id >= 0
+                && best.id != lastTrackedFaceId && faceRectIoU(best) < 0.25f) {
+            leftEyeFilter.reset();
+            rightEyeFilter.reset();
+            leftEyePoint = rightEyePoint = null;
+            leftEyeDisplayPoint = rightEyeDisplayPoint = null;
+            currentEye = currentDisplayEye = null;
+            leftEyeForSharpness = rightEyeForSharpness = null;
+            leftSharpness.reset();
+            rightSharpness.reset();
+            autoSelectedLeft = true;
+            pendingAutoEyeSelectionLeft = false;
+            pendingAutoEyeSelectionFrames = 0;
+            smoothedMagnificationEye = null;
+            lastEyeSeenAt = 0L;
+            lastEyeX = lastEyeY = Integer.MIN_VALUE;
+            if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this,
+                    "Eye filters reset after non-overlapping FaceInfo subject change: "
+                            + lastTrackedFaceId + " -> " + best.id);
+        }
         lastTrackedFaceId = best.id;
         lastTrackedFaceAt = now;
         if (best.rect != null && best.rect.right > best.rect.left
@@ -1798,12 +1847,16 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 leftEyeFilter.update(relativeLeft, now, alpha), trackedFaceBounds);
         Point filteredRight = fromFaceRelative(
                 rightEyeFilter.update(relativeRight, now, alpha), trackedFaceBounds);
+        Point displayLeft = fromFaceRelative(leftEyeFilter.displayPoint(), trackedFaceBounds);
+        Point displayRight = fromFaceRelative(rightEyeFilter.displayPoint(), trackedFaceBounds);
         if (AppLog.isLoggingEnabled()) {
             PerformanceMonitor.recordFaceDeliveryToFilter(SystemClock.uptimeMillis(), latestFaceInfoDeliveredAt);
         }
         leftEyePoint = filteredLeft;
         rightEyePoint = filteredRight;
-        // Keep sharpness sampling at the same filtered eye anchors used by the UI.
+        leftEyeDisplayPoint = displayLeft;
+        rightEyeDisplayPoint = displayRight;
+        // Sharpness always samples stable, non-predicted eye positions.
         leftEyeForSharpness = copyPoint(filteredLeft);
         rightEyeForSharpness = copyPoint(filteredRight);
         Point eye = selectEye(best);
@@ -1811,6 +1864,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             // A face can remain detected after its eye points disappear (blink,
             // profile turn, partial occlusion). Never keep drawing the previous eye.
             currentEye = null;
+            currentDisplayEye = null;
             leftEyeForSharpness = null;
             rightEyeForSharpness = null;
             smoothedMagnificationEye = null;
@@ -1834,6 +1888,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         }
 
         currentEye = new Point(eye.x, eye.y);
+        // selectEye returns the same stable Point instance stored above; use
+        // that identity to pair it with the matching prediction for rendering.
+        currentDisplayEye = eye == filteredLeft ? displayLeft : displayRight;
         if (!halfPressMagnificationEnabled || halfShutterHeld) {
             updateEyeMagnification(currentEye);
         }
@@ -1934,7 +1991,22 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         return new Rect(source);
     }
 
-    private static Rect paddedFaceBounds(Rect bounds) {
+    private static Point gatePointToFace(Point point, Rect bounds) {
+        if (point == null || bounds == null) return point;
+        if (bounds.right <= bounds.left || bounds.bottom <= bounds.top) return null;
+        // Apply the shared 15% envelope directly, without allocating a Rect for
+        // each eye on every FaceInfo callback.
+        int padX = Math.max(1,
+                Math.round(bounds.width() * FACE_EYE_GATE_PADDING_RATIO));
+        int padY = Math.max(1,
+                Math.round(bounds.height() * FACE_EYE_GATE_PADDING_RATIO));
+        if (point.x < bounds.left - padX || point.x > bounds.right + padX
+                || point.y < bounds.top - padY || point.y > bounds.bottom + padY) return null;
+        return point;
+    }
+
+    private Rect paddedFaceBoundsForOverlay() {
+        Rect bounds = trackedFaceBounds;
         if (bounds == null || bounds.right <= bounds.left || bounds.bottom <= bounds.top) {
             return null;
         }
@@ -1942,17 +2014,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 Math.round(bounds.width() * FACE_EYE_GATE_PADDING_RATIO));
         int padY = Math.max(1,
                 Math.round(bounds.height() * FACE_EYE_GATE_PADDING_RATIO));
-        return new Rect(bounds.left - padX, bounds.top - padY,
+        paddedFaceBoundsScratch.set(bounds.left - padX, bounds.top - padY,
                 bounds.right + padX, bounds.bottom + padY);
-    }
-
-    private static Point gatePointToFace(Point point, Rect bounds) {
-        if (point == null || bounds == null) return point;
-        Rect gate = paddedFaceBounds(bounds);
-        if (gate == null) return null;
-        if (point.x < gate.left || point.x > gate.right
-                || point.y < gate.top || point.y > gate.bottom) return null;
-        return point;
+        return paddedFaceBoundsScratch;
     }
 
     private Point normalizePoint(Point source) {
@@ -2388,8 +2452,11 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private void clearEyeOverlayTargets() {
         trackedFaceBounds = null;
         currentEye = null;
+        currentDisplayEye = null;
         leftEyePoint = null;
         rightEyePoint = null;
+        leftEyeDisplayPoint = null;
+        rightEyeDisplayPoint = null;
         leftEyeForSharpness = null;
         rightEyeForSharpness = null;
         leftEyeFilter.reset();
@@ -2402,6 +2469,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     private void resetEyeTrackingFilters() {
         trackedFaceBounds = null;
+        leftEyeDisplayPoint = null;
+        rightEyeDisplayPoint = null;
+        currentDisplayEye = null;
         leftEyeFilter.reset();
         rightEyeFilter.reset();
         lastTrackedFaceId = -1;
@@ -2436,8 +2506,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private void updateEyeOverlay() {
         if (eyeOverlay != null) {
             SharpnessMeter selected = selectedSharpnessMeter();
-            eyeOverlay.setTargets(leftEyePoint, rightEyePoint, currentEye,
-                    paddedFaceBounds(trackedFaceBounds), magnified,
+            eyeOverlay.setTargets(leftEyeDisplayPoint, rightEyeDisplayPoint,
+                    currentDisplayEye, paddedFaceBoundsForOverlay(), magnified,
                     false, magnifierX, magnifierY, magnificationFactor,
                     leftSharpness.available, leftSharpness.good, leftSharpness.score,
                     rightSharpness.available, rightSharpness.good, rightSharpness.score,

@@ -1,8 +1,8 @@
 # Live View UI and face-bounded eye-marker update
 
 Build identity:
-- Version name: `0.9.49-padded-eye-envelope`
-- Version code: `60`
+- Version name: `0.9.50-stable-prediction-presentation`
+- Version code: `61`
 - Base: `recovery/known-good-tracking` (the runtime source from the previously tested 0.9.41 recovery build)
 
 ## UI change
@@ -34,11 +34,16 @@ Version 0.9.49 aligns the eye-point validity gate and overlay clipping to the sa
 - Shrinks each bracket as its centre approaches the padded envelope boundary, keeping the marker recognisable near the edge. A 9 dp floor is used; any remaining overflow is clipped by the same padded envelope.
 - Lowers the point-equivalence threshold from 3 to 2 normalized units so two close eye landmarks are less likely to be treated as identical.
 - Suppresses velocity prediction when the predicted face-relative point would leave the +/-1300 range accepted by the 15% gate. It holds the last filtered point instead of allowing a one-frame overshoot.
+- Separates stable filtered eye coordinates from the short 75 ms predicted coordinates. Stable coordinates drive AUTO eye selection, sharpness sampling, and native magnification; prediction is used only to position the visible brackets.
+- Keeps the raw Sony face rectangle as the sole geometry for point gating, both directions of the face-relative transform, face-centre fallback, and face-ID/IoU association. It is not smoothed in the tracking path.
+- Resets the eye filters and sharpness history when a new FaceInfo ID has no geometric continuity with the previous raw rectangle (IoU below 0.25); an ID change with an overlapping rectangle retains tracking state.
+- Quantises marker sizing in 2 dp increments, including near-edge fitting, to suppress residual visual breathing while keeping the clip bound tied to the current raw padded face rectangle.
+- Reuses an activity-side padded-rectangle scratch object; the overlay makes one defensive copy per target update.
 - Retains the 300 ms per-eye missing-landmark grace period and the existing face-relative One Euro filter, sensitivity coefficients, spike-confirmation threshold, face-selection rules, and Sony detection pipeline.
 
 The padded envelope means a bracket may extend slightly beyond the raw Sony face rectangle, but never beyond the shared 15% tracking envelope. This deliberate tolerance keeps landmarks near a tight or jittering Sony rectangle visible without snapping their centres to the edge.
 
-Face-rectangle EMA smoothing is not enabled yet. It could add lag during real subject movement; first measure how often Sony's raw eye landmarks fall outside its face rectangle and how much the rectangle jitters.
+The Sony face rectangle is intentionally never smoothed in the tracking path. Only marker sizing is quantised for visual stability; the clip and point gate continue to follow the same raw 15% padded rectangle so the bracket cannot lag behind or escape the current acceptance envelope.
 
 ## Physical A7 validation
 

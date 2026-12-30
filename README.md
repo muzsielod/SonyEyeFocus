@@ -10,7 +10,7 @@ The target camera is the original ILCE-7 running firmware 3.20 in the Sony PlayM
 - **Target firmware:** 3.20
 - **Runtime:** Sony PlayMemories / Scalar Android environment
 - **Installation:** PMCA-RE
-- **Current app version:** 0.9.46 (version code 57)
+- **Current app version:** 0.9.50 (version code 61)
 
 Compatibility with other camera models or firmware versions is not guaranteed.
 
@@ -22,7 +22,7 @@ Compatibility with other camera models or firmware versions is not guaranteed.
 - Uses Sony's built-in **human face and eye metadata** (`FaceInfo`) to locate the subject's left and right eyes.
 - Tracks the best detected face and updates the eye positions as the subject moves.
 - Uses a shared 15% padded `FaceInfo.rect` envelope for both eye-point validation and overlay clipping. The bracket centre remains anchored to the filtered Sony eye landmark; drawing is clipped at the same padded boundary rather than shifted to the nearest point inside it. Brackets shrink near that boundary, with a 9 dp minimum, instead of being translated away from the eye.
-- Keeps each Sony `FaceInfo` face rectangle and eye landmarks in their supplied coordinate axes when drawing. It does not infer a 90°/270° rotation from Android `CameraInfo`, which does not establish the orientation used by the vendor-managed `CameraEx` preview. Face rectangles retain valid edges outside the nominal -1000..1000 frame range. The eye filter smooths positions relative to the moving face rectangle, then maps them back to the current face box to avoid absolute-coordinate lag. It holds the last valid relative point for up to 300 ms during brief landmark dropouts before resetting. Prediction is suppressed rather than extrapolated beyond the 15% padded face envelope.
+- Keeps each Sony `FaceInfo` face rectangle and eye landmarks in their supplied coordinate axes when drawing. It does not infer a 90°/270° rotation from Android `CameraInfo`, which does not establish the orientation used by the vendor-managed `CameraEx` preview. Face rectangles retain valid edges outside the nominal -1000..1000 frame range. The eye filter smooths positions relative to the raw moving face rectangle, then maps them back using that same rectangle. Stable filtered coordinates drive eye selection, sharpness sampling and magnification; the short velocity prediction affects only the visible bracket position. It holds the last valid relative point for up to 300 ms during brief landmark dropouts before resetting. Prediction is suppressed rather than extrapolated beyond the 15% padded face envelope. Marker sizing is quantised in 2 dp increments; the raw 15% padded face rectangle remains the exact gate and drawing clip.
 - Provides three eye-selection modes:
   - **AUTO:** selects the detected eye nearer the centre of the frame, falling back to the other eye if one is unavailable.
   - **SUBJECT LEFT**

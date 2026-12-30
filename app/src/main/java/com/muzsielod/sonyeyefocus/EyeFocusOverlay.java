@@ -107,7 +107,8 @@ final class EyeFocusOverlay extends View {
         float availableSize = Math.min(faceRight - faceLeft,
                 faceBottom - faceTop) - 3.0f * density;
         if (availableSize <= 0.0f) return;
-        markerSize = Math.min(markerSize, Math.max(9.0f * density, availableSize));
+        markerSize = quantizeMarkerSize(
+                Math.min(markerSize, Math.max(9.0f * density, availableSize)));
 
         // Use the exact padded gate rectangle for clipping. Marker centres remain
         // anchored to Sony's filtered eye coordinates; no edge translation occurs.
@@ -155,7 +156,17 @@ final class EyeFocusOverlay extends View {
         float fitSize = availableHalf * 2.0f - footprint;
         float minimumSize = 9.0f * density;
         float size = Math.min(preferredSize, Math.max(minimumSize, fitSize));
+        size = quantizeMarkerSize(size);
         drawEye(canvas, x, y, size, selected, hasScore, isSharp);
+    }
+
+    private float quantizeMarkerSize(float size) {
+        // Quantising both the base size and edge fit prevents rectangle jitter
+        // from turning into one-pixel bracket breathing. Floor to stay within
+        // the current raw padded clip envelope.
+        float quantum = 2.0f * density;
+        return Math.max(9.0f * density,
+                (float) Math.floor(size / quantum) * quantum);
     }
 
     private void drawEye(Canvas canvas, float x, float y, float size,

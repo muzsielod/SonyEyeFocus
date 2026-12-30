@@ -8,8 +8,8 @@ android {
         applicationId "com.muzsielod.sonyeyefocus"
         minSdkVersion 10
         targetSdkVersion 10
-        versionCode 60
-        versionName "0.9.49-padded-eye-envelope"
+        versionCode 61
+        versionName "0.9.50-stable-prediction-presentation"
     }
 
     compileOptions {
