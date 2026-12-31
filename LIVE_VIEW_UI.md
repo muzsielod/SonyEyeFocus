@@ -1,9 +1,9 @@
 # Live View UI and face-bounded eye-marker update
 
 Build identity:
-- Version name: `0.9.53-overlay-magnification-diagnostics`
-- Version code: `64`
-- Base: `recovery/known-good-tracking` (the runtime source from the previously tested 0.9.41 recovery build)
+- Version name: `0.9.55-half-press-callback-recovery`
+- Version code: `66`
+- Integration target: `main` (the implementation was developed on `ui/exposure-strip` from the known-good tracking recovery lineage)
 
 ## UI change
 
@@ -64,14 +64,21 @@ The preview region is now shorter only by the compact 27 dp bottom strip. Confir
 
 ## Scope
 
-This branch is based on the known-good recovery source. It does not include the experimental pan-recovery filter from PR #11. The eye filter gains only a 300 ms missing-landmark grace period; sensitivity and spike-confirmation settings, face-selection, magnification, camera face-detection, and shutter algorithms remain unchanged.
+The integrated implementation descends from the known-good recovery source. It does not include the experimental pan-recovery filter from PR #11. The eye filter gains only a 300 ms missing-landmark grace period; sensitivity and spike-confirmation settings, face-selection, magnification target selection, camera face-detection, and shutter algorithms remain unchanged apart from the separately documented S1 timing and callback-watchdog experiment.
 
 A short DELETE press in Live View returns to the application settings. The process-wide double-press timestamp is retained across the Live View-to-settings activity transition, so a second press within one second still opens the exit confirmation. Confirmed exit closes the task on Android API 16+ and retains a parent-activity fallback for older runtimes.
 
-The slower perceived tracking response reported with the recovery build is not claimed to be fixed by this UI change. Removing per-update status-text layout work may reduce unnecessary UI work, but tracking latency needs separate measurement.
+Physical-camera feedback on 0.9.54 reported a substantially faster response after deferring the first HALF-PRESS ONLY magnification request by 120 ms. The separate native callback reliability issue is still under test; the 0.9.55 300 ms HALF-PRESS ONLY watchdog is an experiment, not a confirmed firmware fix.
 
 
 ## 0.9.53 overlay and native magnification diagnostics
+
+## 0.9.54–0.9.55 half-press magnification timing
+
+- HALF-PRESS ONLY mode waits 120 ms after S1 down before issuing the first native magnification request. FaceInfo-driven updates are held during this interval, and S1 release cancels the pending start. AUTO is unchanged by this delay.
+- In 0.9.55, the native callback watchdog is 300 ms for HALF-PRESS ONLY and remains 1,000 ms for AUTO. The existing single retry still waits 120 ms after a timeout and requires the trigger to remain active plus a fresh target.
+- Timeout log records now include the active mode and retry delay. The shorter timeout does not call `stopPreviewMagnification()`; Sony may have applied the original request even when its state callback was not delivered.
+- Further original-A7 testing is required to determine whether the shorter watchdog improves recovery without causing unnecessary duplicate native commands.
 
 Opt-in `TRACK_SAMPLE` records now report the actual `EyeFocusOverlay` View width and height independently of the Android camera preview dimensions. Each eye also reports its prediction-only velocity, prediction horizon, whether a non-zero lead was applied, whether the 150-unit face-relative offset cap was reached, and whether the padded-envelope fallback returned the stable point.
 

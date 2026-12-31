@@ -10,7 +10,7 @@ The target camera is the original ILCE-7 running firmware 3.20 in the Sony PlayM
 - **Target firmware:** 3.20
 - **Runtime:** Sony PlayMemories / Scalar Android environment
 - **Installation:** PMCA-RE
-- **Current app version:** 0.9.54 (version code 65)
+- **Current app version:** 0.9.55 (version code 66)
 
 Compatibility with other camera models or firmware versions is not guaranteed.
 
@@ -35,7 +35,7 @@ Compatibility with other camera models or firmware versions is not guaranteed.
 
 - When Android delivers the physical S1 half-press key events, those press/release events are authoritative. ScalarInput key-status polling is used only as a fallback when no Android S1 event stream is available, avoiding stale or temporarily invalid poll states overriding a real half-press.
 - If Sony's asynchronous magnification callback times out, the app retains an "may be active" state instead of assuming the camera rejected the request. Releasing S1 or losing the tracked eye still sends an explicit native magnification stop, so a missed callback cannot leave the preview stuck zoomed.
-- If a magnification request receives no callback within one second, EyeFocus makes at most one automatic reassertion while S1 is still held and a fresh eye or face-centre target is available; it does not depend solely on another eye-landmark callback to trigger that retry.
+- The native callback watchdog is mode-specific: **300 ms in HALF-PRESS ONLY** and **1,000 ms in AUTO**. After a timeout, EyeFocus makes at most one automatic reassertion 120 ms later, provided S1 is still held (in HALF-PRESS ONLY) and a fresh eye or face-centre target is available. The timeout clears the stale pending flag but does not stop the camera, because Sony may have applied the request without reporting it.
 - Eye markers clear after 600 ms without fresh eye coordinates, independently of the configurable 3–5 second magnification/subject hold. Missing eye points also reset the eye-position filters so a reacquired subject does not inherit stale coordinates.
 - When Sony supplies a face rectangle but temporarily omits both eye landmarks, native magnification can use the fresh face-rectangle centre as a temporary zoom target. This does not draw an eye marker; real eye coordinates take over as soon as they return.
 - Diagnostic log entries use local date/time with milliseconds and timezone when the A7 clock is set, followed by readable boot elapsed time (`HH:mm:ss.SSS`). If the camera clock is unset, entries are labelled `CLOCK-UNSET` and retain the readable boot elapsed time instead of showing an incorrect 1970 date. Private-storage fallback logs use the same format.
@@ -99,7 +99,7 @@ This is **not** the newer ISO Auto Min. SS V12 API, which is not available in th
 - Android S2 press/release events are authoritative once delivered; ScalarInput key-status polling is retained only as a fallback when the Android event stream is unavailable. This prevents a stale poll from ending a continuous-shutter burst early or handling the same release twice.
 - If native direct-shutter mode is unavailable, the app falls back to the EyeFocus-managed `CameraEx.burstableTakePicture()` capture loop.
 - Managed still capture waits asynchronously for the Sony preview reader to release its sequence before requesting the exposure. CameraSequence shutdown is owned by its worker and does not block the camera/UI thread.
-- Native magnification requests have a bounded callback watchdog. If Sony fails to deliver a state-change callback, EyeFocus clears the stale pending flag so later valid eye updates can retry rather than getting permanently blocked.
+- Native magnification requests have a bounded, mode-specific callback watchdog: 300 ms in HALF-PRESS ONLY and 1,000 ms in AUTO. If Sony fails to deliver a state-change callback, EyeFocus clears the stale pending flag and can make one bounded reassertion without waiting for another eye-landmark callback.
 - Records the requested and read-back minimum-shutter value, ISO, and shutter-speed information around capture for diagnostics.
 
 ### Latest-photo preview
@@ -166,7 +166,7 @@ Application preferences are stored locally by Android SharedPreferences and rema
 
 ### Live View
 
-- **S1 half-press:** magnifies the selected eye only when HALF-PRESS ONLY mode is enabled. Release S1 to return to full frame.
+- **S1 half-press:** in HALF-PRESS ONLY mode, the first magnification request starts after a 120 ms delay; releasing S1 before then cancels it. While held, EyeFocus tracks the selected eye. Release S1 to return to full frame.
 - **S2 full press:** take a photograph.
 - **Hold S2:** continue requesting frames.
 - **PLAY:** open the latest-photo preview.
@@ -199,15 +199,17 @@ See [BUILDING.md](BUILDING.md) for the developer build and installation workflow
 
 **Reuse and licensing.** Original project-authored source code and materials are licensed under **GNU GPL-2.0-or-later**; see `LICENSE`. The OpenMemories Framework, Sony API stubs, and any other third-party components remain subject to their own licenses and notices. This project is independent and is not affiliated with or endorsed by Sony.
 
-## Tracking latency upgrade
+## Tracking and latency notes
 
-The incremental tracking and magnification work is being evaluated separately from `main`. See [TRACKING_UPGRADE.md](TRACKING_UPGRADE.md) for implemented changes, items deliberately deferred, physical-camera validation steps, and the criteria for considering a larger refactor.
+The tracking implementation, performance measurements, deferred work and physical-camera validation status are documented in [TRACKING_UPGRADE.md](TRACKING_UPGRADE.md). These notes distinguish implemented behaviour from camera-dependent items that still require testing.
 
-## 0.9.54 half-press timing experiment
+## 0.9.54–0.9.55 half-press magnification timing
 
-This experiment defers the first native magnification request in **HALF-PRESS ONLY** mode by 120 ms after S1 is detected. During that interval, eye- and face-tracking updates are also gated so they cannot bypass the delay. Releasing S1 before the delay expires cancels the pending request. Once the delay elapses, the newest available eye or face-centre target is used; if no target is available, the next FaceInfo update may start magnification. Automatic mode is unchanged. The native callback watchdog and bounded retry policy are unchanged.
+In **HALF-PRESS ONLY** mode, the first native magnification request is deferred by 120 ms after S1 is detected. During that interval, eye- and face-tracking updates cannot bypass the delay; releasing S1 early cancels the pending request. At the end of the delay, the latest available eye or face-centre target is used, or EyeFocus waits for the next FaceInfo update if no target is available. Physical-camera feedback on 0.9.54 reported a substantially faster response with this delay.
 
-Opt-in diagnostics emit `S1_MAGNIFICATION_DEFERRED`, `S1_MAGNIFICATION_START`, and `S1_MAGNIFICATION_CANCELLED` events, including the configured delay and actual S1 hold time. Compare initial-request timeout frequency in HALF-PRESS ONLY mode against the 0.9.53 log; this is a timing experiment, not a confirmed firmware fix.
+Version 0.9.55 adds a **300 ms callback watchdog in HALF-PRESS ONLY** while keeping the **1,000 ms watchdog in AUTO**. A timed-out request may be reasserted once after 120 ms if its trigger is still active and a fresh target exists. This does not assume the original native request failed: Sony may have applied the zoom while omitting its callback. The shorter HALF-PRESS ONLY timeout is an experiment and needs further A7 validation; do not treat successful compilation as proof of camera-side callback reliability.
+
+Opt-in diagnostics include `S1_MAGNIFICATION_DEFERRED`, `S1_MAGNIFICATION_START`, `S1_MAGNIFICATION_CANCELLED`, and request/callback/timeout records. The 0.9.54 reference session logged 34 S1 holds that reached the start timer: 20 initial requests received callbacks, four initial requests timed out and recovered on the single retry, and ten were released before a callback or watchdog timeout was recorded. The next test should compare those outcomes with 0.9.55.
 
 ## License
 

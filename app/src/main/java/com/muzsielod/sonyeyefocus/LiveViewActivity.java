@@ -3378,7 +3378,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         setMagnificationAtLevel(selectedMagnificationLevel, target.x, target.y);
     }
 
-    private static final long MAGNIFICATION_CALLBACK_TIMEOUT_MS = 1000L;
+    // AUTO retains the original watchdog; HALF-PRESS ONLY gets a faster recovery experiment.
+    private static final long AUTO_MAGNIFICATION_CALLBACK_TIMEOUT_MS = 1000L;
+    private static final long HALF_PRESS_ONLY_MAGNIFICATION_CALLBACK_TIMEOUT_MS = 300L;
     private static final long MAGNIFICATION_RETRY_DELAY_MS = 120L;
     private static final int MAX_MAGNIFICATION_TIMEOUT_RETRIES = 1;
 
@@ -3395,6 +3397,11 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         final int requestId = magnificationRequestSequence;
         final int commandId = magnificationCommandSequence;
         final long requestStartedAt = magnificationRequestStartedAt;
+        final boolean halfPressOnlyRequest = halfPressMagnificationEnabled;
+        final long callbackTimeoutMs = halfPressOnlyRequest
+                ? HALF_PRESS_ONLY_MAGNIFICATION_CALLBACK_TIMEOUT_MS
+                : AUTO_MAGNIFICATION_CALLBACK_TIMEOUT_MS;
+        final String magnificationMode = halfPressOnlyRequest ? "HALF_PRESS_ONLY" : "AUTO";
         magnificationRequestTimeout = new Runnable() {
             public void run() {
                 if (requestId != magnificationRequestSequence
@@ -3440,8 +3447,10 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 }
                 if (AppLog.isLoggingEnabled()) AppLog.writeWarning(LiveViewActivity.this,
                         "Native magnification callback timed out after "
-                        + MAGNIFICATION_CALLBACK_TIMEOUT_MS
-                        + "ms; commandId=" + commandId
+                        + callbackTimeoutMs
+                        + "ms; mode=" + magnificationMode
+                        + " retryDelayMs=" + MAGNIFICATION_RETRY_DELAY_MS
+                        + " commandId=" + commandId
                         + " timeoutGeneration=" + requestId
                         + " requestAgeMs=" + (requestStartedAt > 0L
                             ? Math.max(0L, SystemClock.uptimeMillis() - requestStartedAt) : -1L)
@@ -3453,8 +3462,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 // a fresh eye coordinate are still available.
             }
         };
-        handler.postDelayed(magnificationRequestTimeout,
-                MAGNIFICATION_CALLBACK_TIMEOUT_MS);
+        handler.postDelayed(magnificationRequestTimeout, callbackTimeoutMs);
     }
 
     private void setMagnificationAtLevel(int level, int x, int y) {
