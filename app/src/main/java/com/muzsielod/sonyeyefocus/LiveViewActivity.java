@@ -41,6 +41,8 @@ import java.util.Locale;
 
 public final class LiveViewActivity extends Activity implements SurfaceHolder.Callback {
     private static final long SHARPNESS_SAMPLE_INTERVAL_MS = 180L;
+    // Test whether allowing S1 processing to settle avoids a lost initial Sony callback.
+    private static final long HALF_PRESS_MAGNIFICATION_START_DELAY_MS = 120L;
     // Tenengrad is mean squared luminance-gradient energy. The former 500-point
     // floor was too high for the compressed low-resolution Sony preview frames.
     private static final float MIN_SHARPNESS_SCORE = 35.0f;
@@ -450,12 +452,58 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private int[] magnificationRatios = new int[0];
     private boolean halfPressMagnificationEnabled;
     private boolean halfShutterHeld;
+    // Half-press-only mode waits before allowing any eye/face update to issue its first request.
+    private boolean halfPressMagnificationInitialReady;
+    private boolean halfPressMagnificationStartPending;
+    private long halfPressMagnificationPressedAt;
     private boolean polledHalfShutterPressed;
     // Ignore a one-off stale ScalarInput "pressed" value during Live View startup.
     private int halfShutterPressedPollSamples;
     // Once Android delivers S1 key events, do not let an unsynchronised ScalarInput
     // poll override those authoritative press/release transitions.
     private boolean androidHalfPressEventsSeen;
+    private final Runnable halfPressMagnificationStart = new Runnable() {
+        public void run() {
+            if (!halfPressMagnificationStartPending) return;
+            halfPressMagnificationStartPending = false;
+            if (!halfPressMagnificationEnabled || !halfShutterHeld) {
+                halfPressMagnificationInitialReady = false;
+                return;
+            }
+
+            // No S1-triggered or FaceInfo-triggered request is allowed before this point.
+            halfPressMagnificationInitialReady = true;
+            long now = SystemClock.uptimeMillis();
+            long heldMs = halfPressMagnificationPressedAt > 0L
+                    ? Math.max(0L, now - halfPressMagnificationPressedAt) : -1L;
+            if (AppLog.isLoggingEnabled()) AppLog.writeEvent(LiveViewActivity.this,
+                    "S1_MAGNIFICATION_START scheduledDelayMs="
+                            + HALF_PRESS_MAGNIFICATION_START_DELAY_MS
+                            + " actualHeldMs=" + heldMs);
+
+            Point target = currentMagnificationTarget(now);
+            if (target == null) {
+                if (AppLog.isLoggingEnabled()) AppLog.writeWarning(LiveViewActivity.this,
+                        "S1_MAGNIFICATION_START no current eye/face target; waiting for FaceInfo");
+                updateStatus("Half-press held - waiting for face/eye detection");
+                return;
+            }
+
+            updateEyeMagnification(target);
+            if (AppLog.isLoggingEnabled()) {
+                if (currentEye != null) {
+                    AppLog.writeEvent(LiveViewActivity.this,
+                            "S1 zoom target=eye ageMs="
+                                    + Math.max(0L, now - lastEyeSeenAt));
+                } else {
+                    AppLog.writeEvent(LiveViewActivity.this,
+                            "S1 zoom target=face-centre ageMs="
+                                    + Math.max(0L, now - lastTrackedFaceAt)
+                                    + " faceId=" + lastTrackedFaceId);
+                }
+            }
+        }
+    };
     // As with S1, Android's physical S2 down/up events take priority over
     // ScalarInput polling once this camera session has delivered the stream.
     private boolean androidFullShutterEventsSeen;
@@ -968,6 +1016,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         // Start from released. The legacy ScalarInput status can briefly report a
         // stale press during Activity resume; the fallback poll debounces activation.
         halfShutterHeld = false;
+        halfPressMagnificationInitialReady = false;
+        halfPressMagnificationStartPending = false;
+        halfPressMagnificationPressedAt = 0L;
         polledHalfShutterPressed = false;
         halfShutterPressedPollSamples = 0;
         smoothedMagnificationEye = null;
@@ -1017,6 +1068,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         handler.removeCallbacks(captureKeyMonitor);
         handler.removeCallbacks(playbackKeyMonitor);
         handler.removeCallbacks(halfPressKeyMonitor);
+        cancelPendingHalfPressMagnificationStart("activity pause");
+        halfPressMagnificationInitialReady = false;
+        halfPressMagnificationPressedAt = 0L;
         halfShutterHeld = false;
         polledHalfShutterPressed = false;
         halfShutterPressedPollSamples = 0;
@@ -3258,7 +3312,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private void updateEyeMagnification(Point eye) {
-        if ((halfPressMagnificationEnabled && !halfShutterHeld) || cameraEx == null
+        if ((halfPressMagnificationEnabled
+                && (!halfShutterHeld || !halfPressMagnificationInitialReady)) || cameraEx == null
                 || !previewStarted || capturing || shutterSequenceActive || cameraMenuOpen
                 || eye == null) return;
 
@@ -3310,7 +3365,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         }
         if (target == null || !magnified || cameraEx == null || !previewStarted
                 || capturing || shutterSequenceActive || cameraMenuOpen
-                || (halfPressMagnificationEnabled && !halfShutterHeld)
+                || (halfPressMagnificationEnabled
+                && (!halfShutterHeld || !halfPressMagnificationInitialReady))
                 || selectedMagnificationLevel < 0) return;
 
         int deadband = sensitivity == EyeFocusSettings.SENS_LOW ? 34
@@ -3473,7 +3529,19 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         updateEyeOverlay();
     }
 
+    private void cancelPendingHalfPressMagnificationStart(String reason) {
+        if (!halfPressMagnificationStartPending) return;
+        if (handler != null) handler.removeCallbacks(halfPressMagnificationStart);
+        halfPressMagnificationStartPending = false;
+        halfPressMagnificationInitialReady = false;
+        long heldMs = halfPressMagnificationPressedAt > 0L
+                ? Math.max(0L, SystemClock.uptimeMillis() - halfPressMagnificationPressedAt) : -1L;
+        if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this,
+                "S1_MAGNIFICATION_CANCELLED reason=" + reason + " heldMs=" + heldMs);
+    }
+
     private void stopHalfPressMagnification(String reason) {
+        cancelPendingHalfPressMagnificationStart("stop: " + reason);
         if (cameraEx != null && (magnified || magnificationMayBeActive
                 || magnificationRequestPending || halfShutterHeld)) {
             try {
@@ -3499,33 +3567,24 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             if (AppLog.isLoggingEnabled()) AppLog.write(this, "Half-shutter press detected via " + source
                     + "; mode=" + (halfPressMagnificationEnabled ? "half-press-only" : "automatic"));
             long pressAt = SystemClock.uptimeMillis();
-            Point target = currentMagnificationTarget(pressAt);
-            if (halfPressMagnificationEnabled && target != null) {
-                updateEyeMagnification(target);
-                if (AppLog.isLoggingEnabled()) {
-                    if (currentEye != null) {
-                        AppLog.writeEvent(LiveViewActivity.this,
-                                "S1 zoom target=eye ageMs="
-                                        + Math.max(0L, pressAt - lastEyeSeenAt));
-                    } else {
-                        AppLog.writeEvent(LiveViewActivity.this,
-                                "S1 zoom target=face-centre ageMs="
-                                        + Math.max(0L, pressAt - lastTrackedFaceAt)
-                                        + " faceId=" + lastTrackedFaceId);
-                    }
-                }
-            } else if (halfPressMagnificationEnabled) {
-                if (AppLog.isLoggingEnabled()) {
-                    long faceAge = lastTrackedFaceAt > 0L
-                            ? Math.max(0L, pressAt - lastTrackedFaceAt) : -1L;
-                    AppLog.writeWarning(LiveViewActivity.this,
-                            "S1 held but no fresh eye/face-centre zoom target; faceAgeMs="
-                                    + faceAge + " faceId=" + lastTrackedFaceId);
-                }
-                updateStatus("Half-press held - waiting for face/eye detection");
+            halfPressMagnificationInitialReady = !halfPressMagnificationEnabled;
+            halfPressMagnificationPressedAt = pressAt;
+            if (halfPressMagnificationEnabled) {
+                handler.removeCallbacks(halfPressMagnificationStart);
+                halfPressMagnificationStartPending = true;
+                handler.postDelayed(halfPressMagnificationStart,
+                        HALF_PRESS_MAGNIFICATION_START_DELAY_MS);
+                if (AppLog.isLoggingEnabled()) AppLog.writeEvent(LiveViewActivity.this,
+                        "S1_MAGNIFICATION_DEFERRED delayMs="
+                                + HALF_PRESS_MAGNIFICATION_START_DELAY_MS + " source=" + source);
             }
-        } else if (halfPressMagnificationEnabled) {
-            stopHalfPressMagnification("Half-shutter released - full-frame preview");
+        } else {
+            cancelPendingHalfPressMagnificationStart("S1 released");
+            halfPressMagnificationInitialReady = false;
+            halfPressMagnificationPressedAt = 0L;
+            if (halfPressMagnificationEnabled) {
+                stopHalfPressMagnification("Half-shutter released - full-frame preview");
+            }
         }
     }
 

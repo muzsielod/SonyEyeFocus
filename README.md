@@ -10,7 +10,7 @@ The target camera is the original ILCE-7 running firmware 3.20 in the Sony PlayM
 - **Target firmware:** 3.20
 - **Runtime:** Sony PlayMemories / Scalar Android environment
 - **Installation:** PMCA-RE
-- **Current app version:** 0.9.53 (version code 64)
+- **Current app version:** 0.9.54 (version code 65)
 
 Compatibility with other camera models or firmware versions is not guaranteed.
 
@@ -202,6 +202,12 @@ See [BUILDING.md](BUILDING.md) for the developer build and installation workflow
 ## Tracking latency upgrade
 
 The incremental tracking and magnification work is being evaluated separately from `main`. See [TRACKING_UPGRADE.md](TRACKING_UPGRADE.md) for implemented changes, items deliberately deferred, physical-camera validation steps, and the criteria for considering a larger refactor.
+
+## 0.9.54 half-press timing experiment
+
+This experiment defers the first native magnification request in **HALF-PRESS ONLY** mode by 120 ms after S1 is detected. During that interval, eye- and face-tracking updates are also gated so they cannot bypass the delay. Releasing S1 before the delay expires cancels the pending request. Once the delay elapses, the newest available eye or face-centre target is used; if no target is available, the next FaceInfo update may start magnification. Automatic mode is unchanged. The native callback watchdog and bounded retry policy are unchanged.
+
+Opt-in diagnostics emit `S1_MAGNIFICATION_DEFERRED`, `S1_MAGNIFICATION_START`, and `S1_MAGNIFICATION_CANCELLED` events, including the configured delay and actual S1 hold time. Compare initial-request timeout frequency in HALF-PRESS ONLY mode against the 0.9.53 log; this is a timing experiment, not a confirmed firmware fix.
 
 ## License
 

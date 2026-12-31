@@ -8,8 +8,8 @@ android {
         applicationId "com.muzsielod.sonyeyefocus"
         minSdkVersion 10
         targetSdkVersion 10
-        versionCode 64
-        versionName "0.9.53-overlay-magnification-diagnostics"
+        versionCode 65
+        versionName "0.9.54-half-press-delay-experiment"
     }
 
     compileOptions {
