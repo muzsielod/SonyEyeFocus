@@ -8,8 +8,8 @@ android {
         applicationId "com.muzsielod.sonyeyefocus"
         minSdkVersion 10
         targetSdkVersion 10
-        versionCode 66
-        versionName "0.9.55-half-press-callback-recovery"
+        versionCode 67
+        versionName "0.9.56-tracking-refinement"
     }
 
     compileOptions {

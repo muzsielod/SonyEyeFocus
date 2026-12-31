@@ -137,24 +137,24 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         private boolean lastPredictionCapReached;
         private boolean lastPredictionEnvelopeFallback;
         private long lastAt;
-        private long missingSince;
+        private boolean accepted;
 
         synchronized Point update(Point raw, long now, float sensitivityAlpha) {
+            accepted = false;
             clearPredictionDiagnostics();
             if (raw == null) {
                 if (filtered == null) {
                     predicted = null;
                     return null;
                 }
-                if (missingSince == 0L) missingSince = now;
-                if (now - missingSince <= MISSING_EYE_GRACE_MS) {
+                pendingJump = null;
+                if (now - lastAt <= MISSING_EYE_GRACE_MS) {
                     // Hold both stable and visual positions through a brief
                     // metadata gap. Never extrapolate while the eye is missing.
                     predicted = copy(filtered);
                     return copy(filtered);
                 }
-                // Expire once after the grace window; keep missingSince set so
-                // repeated null callbacks do not restart the hold interval.
+                // The grace period starts at the last accepted measurement.
                 filtered = null;
                 predicted = null;
                 previousRaw = null;
@@ -164,13 +164,14 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 lastAt = 0L;
                 return null;
             }
-            missingSince = 0L;
+
             // This filter operates in face-relative coordinates (normally
             // +/-1000, with +/-1500 allowed by the padded face gate), not
             // absolute preview coordinates. The current face rectangle is
             // applied after filtering, so the eye follows face translation/scale
             // immediately without carrying an old absolute position into it.
             if (filtered == null || previousRaw == null || lastAt == 0L) {
+                accepted = true;
                 filtered = copy(raw);
                 previousRaw = copy(raw);
                 pendingJump = null;
@@ -184,6 +185,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             long elapsedMs = now - lastAt;
             if (elapsedMs <= 0L) elapsedMs = 1L;
             if (elapsedMs > 500L) {
+                accepted = true;
                 filtered = copy(raw);
                 previousRaw = copy(raw);
                 pendingJump = null;
@@ -206,8 +208,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                         || Math.abs(raw.x - pendingJump.x) > 85
                         || Math.abs(raw.y - pendingJump.y) > 85) {
                     pendingJump = copy(raw);
-                    lastAt = now;
-                    previousRaw = copy(raw);
+                    // Keep the accepted position and its timestamp together.
+                    // Differencing against a rejected spike causes a reverse kick.
                     velocityX *= 0.5f;
                     velocityY *= 0.5f;
                     predictionVelocityX *= 0.5f;
@@ -215,6 +217,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     predicted = predictedPoint(0.0f);
                     return copy(filtered);
                 }
+                accepted = true;
                 filtered = copy(raw);
                 previousRaw = copy(raw);
                 pendingJump = null;
@@ -225,6 +228,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 return copy(filtered);
             }
 
+            accepted = true;
             pendingJump = null;
             float minCutoff;
             float beta;
@@ -273,6 +277,10 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     ? sampleIntervalSeconds * 0.6f : 0.0f;
             predicted = predictedPoint(predictionSeconds);
             return copy(filtered);
+        }
+
+        synchronized boolean acceptedSample() {
+            return accepted;
         }
 
         synchronized Point displayPoint() {
@@ -358,7 +366,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             predictionVelocityX = predictionVelocityY = 0.0f;
             clearPredictionDiagnostics();
             lastAt = 0L;
-            missingSince = 0L;
+            accepted = false;
         }
 
         private static Point copy(Point point) {
@@ -1909,6 +1917,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         long now = SystemClock.uptimeMillis();
         latestFaceInfoDeliveredAt = deliveredAt > 0L ? deliveredAt : now;
 
+        if (faces == null || faces.length == 0 || now - lastTrackedFaceAt > 300L) {
+            pendingAutoEyeSelectionFrames = 0;
+        }
         if (faces == null || faces.length == 0) {
             if (subjectLockEnabled && lockedSubjectFaceId >= 0
                     && !subjectLockExpired(now)) return;
@@ -1966,6 +1977,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                                 + " after FaceInfo ID change; new id=" + best.id);
             } else if (!subjectLockExpired(now)) {
                 // Do not jump to a different person during the configured hold interval.
+                pendingAutoEyeSelectionFrames = 0;
                 return;
             } else {
                 if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this, "Subject lock expired after "
@@ -1987,7 +1999,10 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             // Prefer the face overlapping the previous subject when Sony changes IDs.
             best = associated;
         }
-        if (best == null) return;
+        if (best == null) {
+            pendingAutoEyeSelectionFrames = 0;
+            return;
+        }
 
         if (subjectLockEnabled && lockedSubjectFaceId < 0 && best.id >= 0) {
             lockedSubjectFaceId = best.id;
@@ -2082,7 +2097,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         // Sharpness always samples stable, non-predicted eye positions.
         leftEyeForSharpness = copyPoint(filteredLeft);
         rightEyeForSharpness = copyPoint(filteredRight);
-        Point eye = selectEye(best);
+        Point eye = selectEye(leftEyeFilter.acceptedSample() && rightEyeFilter.acceptedSample());
         if (eye == null) {
             // A face can remain detected after its eye points disappear (blink,
             // profile turn, partial occlusion). Never keep drawing the previous eye.
@@ -2125,7 +2140,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         if (!halfPressMagnificationEnabled || halfShutterHeld) {
             updateEyeMagnification(currentEye);
         }
-        lastEyeSeenAt = now;
+        if (leftEyeFilter.acceptedSample() || rightEyeFilter.acceptedSample()) {
+            lastEyeSeenAt = now;
+        }
         updateEyeOverlay();
         if (Math.abs(eye.x - lastEyeX) > 80 || Math.abs(eye.y - lastEyeY) > 80
                 || lastEyeX == Integer.MIN_VALUE || lastEyeY == Integer.MIN_VALUE) {
@@ -2172,7 +2189,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         return null;
     }
 
-    private Point selectEye(FaceInfo face) {
+    private Point selectEye(boolean bothFresh) {
         Point left = leftEyePoint;
         Point right = rightEyePoint;
 
@@ -2184,15 +2201,11 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             selectedLeftSide = right == null;
             return right != null ? right : left;
         }
-        if (left == null) {
-            selectedLeftSide = false;
-            return right;
+        if (!bothFresh) {
+            pendingAutoEyeSelectionFrames = 0;
+            selectedLeftSide = left != null && (right == null || autoSelectedLeft);
+            return selectedLeftSide ? left : right;
         }
-        if (right == null) {
-            selectedLeftSide = true;
-            return left;
-        }
-
         // AUTO prefers the eye nearer frame centre, but requires a clear margin
         // before switching sides so tiny coordinate noise cannot alternate eyes.
         long leftDistance = (long) left.x * left.x + (long) left.y * left.y;

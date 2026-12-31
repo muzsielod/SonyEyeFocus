@@ -10,7 +10,7 @@ The target camera is the original ILCE-7 running firmware 3.20 in the Sony PlayM
 - **Target firmware:** 3.20
 - **Runtime:** Sony PlayMemories / Scalar Android environment
 - **Installation:** PMCA-RE
-- **Current app version:** 0.9.55 (version code 66)
+- **Current app version:** 0.9.56 (version code 67)
 
 Compatibility with other camera models or firmware versions is not guaranteed.
 
@@ -214,3 +214,9 @@ Opt-in diagnostics include `S1_MAGNIFICATION_DEFERRED`, `S1_MAGNIFICATION_START`
 ## License
 
 Original project-authored source code and materials are licensed under **GNU GPL-2.0-or-later**; see `LICENSE`. The OpenMemories Framework, Sony API stubs, and other third-party components remain subject to their own licenses and notices.
+
+## 0.9.56 tracking trial
+
+Rejected jumps no longer feed the next velocity estimate. Missing eye points can be held for 300 ms from the last accepted sample when face updates continue. AUTO requires two consecutive fresh comparisons to switch eyes. Half-press zoom timing remains as tested in 0.9.55.
+
+Run `python3 tests/tracking_replay.py` with JDK 11+ to check these cases. On the camera, check steady faces, blinks, turns and half-press zoom before merging.

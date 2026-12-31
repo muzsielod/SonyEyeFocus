@@ -26,6 +26,9 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Replay eye tracking regressions
+        run: python3 tests/tracking_replay.py
+
       - name: Set up Android SDK command-line tools
         uses: android-actions/setup-android@v3
         with:
