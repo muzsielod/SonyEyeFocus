@@ -10,7 +10,7 @@ The target camera is the original ILCE-7 running firmware 3.20 in the Sony PlayM
 - **Target firmware:** 3.20
 - **Runtime:** Sony PlayMemories / Scalar Android environment
 - **Installation:** PMCA-RE
-- **Current app version:** 0.9.56 (version code 67)
+- **Current app version:** 0.9.57 (version code 68)
 
 Compatibility with other camera models or firmware versions is not guaranteed.
 
@@ -28,7 +28,7 @@ Compatibility with other camera models or firmware versions is not guaranteed.
   - **SUBJECT LEFT**
   - **SUBJECT RIGHT**
 - Provides **LOW**, **MEDIUM**, and **HIGH** tracking-sensitivity settings. These adjust how quickly the magnifier follows eye-position changes.
-- Provides an optional **SUBJECT LOCK** setting. When enabled, the first selected FaceInfo subject is retained by its Sony face ID; EyeFocus will not jump to another detected person until the locked face returns or the configured eye-loss hold interval expires. It is OFF by default.
+- Provides an optional **SUBJECT LOCK** setting. When enabled, the first selected FaceInfo subject is retained by its Sony face ID; EyeFocus will not jump to another detected person until the locked face returns or the configured eye-loss hold interval expires. It is ON by default.
 - Provides an **eye-loss hold time** of 3, 4, or 5 seconds. **UNLIMITED (UNTIL SHUTTER)** keeps the last magnified position until the shutter is pressed.
 
 ### Native eye magnification
@@ -214,6 +214,10 @@ Opt-in diagnostics include `S1_MAGNIFICATION_DEFERRED`, `S1_MAGNIFICATION_START`
 ## License
 
 Original project-authored source code and materials are licensed under **GNU GPL-2.0-or-later**; see `LICENSE`. The OpenMemories Framework, Sony API stubs, and other third-party components remain subject to their own licenses and notices.
+
+## 0.9.57 defaults
+
+New installs start with **HALF-PRESS ONLY** and **SUBJECT LOCK ON**. Both settings remain adjustable and saved choices take precedence. The APK filename is `SonyEyeFocus-0.9.57.apk`.
 
 ## 0.9.56 tracking trial
 

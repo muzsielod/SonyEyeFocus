@@ -36,7 +36,7 @@ These were verified in the pre-upgrade code and were not duplicated:
 
 These items remain open; do not describe them as completed:
 
-- **SUBJECT LOCK default:** it remains OFF by default to preserve existing user preferences and behaviour. Automatically enabling it needs real-camera evaluation.
+- Since 0.9.57, SUBJECT LOCK defaults to ON and magnification defaults to HALF-PRESS ONLY. Saved settings take precedence.
 - **Marker lifetime reduction:** remains 600 ms. Test 300 ms (and possibly 200 ms) before changing it; the current interval may be masking brief Sony metadata gaps.
 - **Stop/release debounce:** no extra 150–250 ms debounce was added. Physical S1 release remains immediate; the configured eye-loss hold already suppresses short detection gaps.
 - **Pre-warming native magnification:** not added. The camera API's cold-start cost and a safe benign query need to be established on the ILCE-7.

@@ -37,7 +37,7 @@ final class EyeFocusSettings {
     }
 
     static boolean subjectLock(Context context) {
-        return prefs(context).getBoolean(SUBJECT_LOCK, false);
+        return prefs(context).getBoolean(SUBJECT_LOCK, true);
     }
 
     static void setSubjectLock(Context context, boolean value) {
@@ -45,7 +45,7 @@ final class EyeFocusSettings {
     }
 
     static boolean halfPressMagnification(Context context) {
-        return prefs(context).getBoolean(HALF_PRESS_MAG, false);
+        return prefs(context).getBoolean(HALF_PRESS_MAG, true);
     }
 
     static void setHalfPressMagnification(Context context, boolean value) {

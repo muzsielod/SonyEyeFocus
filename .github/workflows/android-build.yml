@@ -61,6 +61,6 @@ jobs:
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: SonyEyeFocus-prototype-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: SonyEyeFocus
+          path: app/build/outputs/apk/debug/SonyEyeFocus-*.apk
           if-no-files-found: error
