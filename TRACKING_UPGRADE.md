@@ -16,7 +16,7 @@ This document records the tracking and magnification implementation integrated i
 - Added nearest-face association using face-rectangle IoU when Sony changes FaceInfo IDs. When SUBJECT LOCK is enabled, a geometrically continuous face can inherit the lock under an IoU threshold of 0.25.
 - Added a single latest-desired magnification target slot. While a native request is in flight, newer eye targets replace the pending target. After the callback, a new native command is issued only when the latest target exceeds the existing sensitivity-dependent deadband.
 - Added a coalesced-target count to the magnification performance summary.
-- Uses a mode-specific native callback watchdog and one bounded retry. The retry prefers the newest coalesced target when one exists; the current timing experiment is documented below.
+- Uses a mode-specific native callback watchdog and one bounded retry. The retry prefers the newest coalesced target when one exists; the physically tested 0.9.55 timing configuration is documented below.
 
 ## Already present before this upgrade
 
@@ -52,8 +52,8 @@ These items remain open; do not describe them as completed:
 Build success does not validate Sony firmware behaviour. On an original ILCE-7 running firmware 3.20, test:
 
 1. AUTO mode: initial acquisition, slow eye movement, fast movement, camera pan, subject stationary, and eye landmark loss/reacquisition.
-2. HALF-PRESS ONLY: S1 down/up, press while an eye is already detected, press while no target is available, and repeated short presses.
-3. Magnification: callback success, callback timeout/retry, small movements inside the deadband, large movements while a request is pending, and explicit stop.
+2. HALF-PRESS ONLY: S1 down/up, press while an eye is already detected, press while no target is available, and repeated short presses. The user reports that 0.9.55 now zooms almost instantly without failures on the original A7; treat user-visible half-press reliability as solved for this tested configuration, and reopen these checks only if a regression appears.
+3. Magnification internals: callback success, callback timeout/retry, small movements inside the deadband, large movements while a request is pending, and explicit stop remain useful diagnostic checks if a future regression occurs. Do not change the validated timing thresholds without reproducible evidence.
 4. Subject changes: one person, two people crossing, face ID changes, temporary occlusion, and SUBJECT LOCK both OFF and ON. Verify that IoU association does not transfer a lock to the wrong person; the 0.25 threshold may need tuning.
 5. Capture interaction: single exposure, continuous burst, release during tracking, and tracking resumption.
 6. Portrait/landscape and static targets near the preview edges to assess marker alignment.
@@ -88,4 +88,5 @@ Consider a larger tracking/rendering refactor only after the above measurements 
 - Version 0.9.54 defers the first native magnification request in HALF-PRESS ONLY mode by 120 ms after S1 is detected. Both direct S1 handling and FaceInfo-driven eye/face updates are gated during the delay, so no request can bypass it. Releasing S1 before the timer fires cancels the pending start. AUTO mode is unchanged.
 - The 0.9.54 physical A7 log reported actual S1 start times of 123–173 ms (median 130 ms) after key-down. Among 34 starts, 20 initial requests received a callback, four timed out at the previous 1,000 ms threshold and recovered after one retry, and ten were released before a callback or timeout was recorded.
 - Version 0.9.55 shortens the callback watchdog to 300 ms only in HALF-PRESS ONLY mode. AUTO retains 1,000 ms. The existing single retry remains 120 ms after timeout and is issued only while the trigger is active and a fresh eye/face-centre target exists.
-- This is a timing experiment, not evidence that CameraEx has stopped losing callbacks. A callback can be absent even when the camera applied the requested zoom. Validate repeated S1 holds and releases on the original ILCE-7, and inspect `MAG_CALLBACK_ARRIVAL`, timeout mode/threshold, retry and release ordering before changing either threshold again.
+- Physical validation on the original ILCE-7 with firmware 3.20 on 2026-12-31: the user reports that version 0.9.55 now zooms almost instantly and no longer fails. Treat the user-visible HALF-PRESS ONLY reliability issue as solved for this camera/runtime configuration. Keep the 120 ms initial S1 delay, 300 ms HALF-PRESS ONLY watchdog, one retry after 120 ms, and 1,000 ms AUTO watchdog unchanged unless a reproducible regression or new log evidence justifies a change.
+- This result does not prove that CameraEx always delivers its callback; Sony may still omit a callback after applying a native zoom request. The existing `MAG_CALLBACK_ARRIVAL`, timeout mode/threshold, retry and release diagnostics remain available for investigating any future regression.
