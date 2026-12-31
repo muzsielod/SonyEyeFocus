@@ -3,6 +3,7 @@ package com.muzsielod.sonyeyefocus;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.DialogInterface;
+import android.os.Build;
 import android.os.SystemClock;
 import android.widget.Button;
 
@@ -35,6 +36,29 @@ final class AppExit {
         boolean shouldExit = exitWhenMainResumes;
         exitWhenMainResumes = false;
         return shouldExit;
+    }
+
+    /**
+     * Close the entire EyeFocus task after the user confirms exit. On Android 4.1+
+     * finishAffinity closes the Live View and its parent menu together. Older
+     * camera runtimes fall back to finishing the current activity and asking the
+     * main activity to finish when it resumes.
+     */
+    static void exitApplication(Activity activity) {
+        resetDeleteSequence();
+        synchronized (AppExit.class) {
+            exitWhenMainResumes = false;
+        }
+        if (Build.VERSION.SDK_INT >= 16) {
+            try {
+                activity.finishAffinity();
+                return;
+            } catch (Throwable ignored) {
+                // Retain the older-runtime fallback if this firmware rejects the API.
+            }
+        }
+        if (!activity.isTaskRoot()) requestExitWhenMainResumes();
+        activity.finish();
     }
 
     static void confirmExit(Activity activity, final Runnable onYes) {

@@ -6,7 +6,9 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Point;
+import android.graphics.Rect;
 import android.graphics.ImageFormat;
+import android.graphics.Typeface;
 import android.hardware.Camera;
 import android.os.Bundle;
 import android.os.Handler;
@@ -21,6 +23,7 @@ import android.view.Window;
 import android.view.WindowManager;
 import android.util.Pair;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import com.sony.scalar.hardware.CameraEx;
@@ -34,9 +37,12 @@ import com.sony.scalar.sysutil.ScalarInput;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 public final class LiveViewActivity extends Activity implements SurfaceHolder.Callback {
     private static final long SHARPNESS_SAMPLE_INTERVAL_MS = 180L;
+    // Test whether allowing S1 processing to settle avoids a lost initial Sony callback.
+    private static final long HALF_PRESS_MAGNIFICATION_START_DELAY_MS = 120L;
     // Tenengrad is mean squared luminance-gradient energy. The former 500-point
     // floor was too high for the compressed low-resolution Sony preview frames.
     private static final float MIN_SHARPNESS_SCORE = 35.0f;
@@ -105,58 +111,254 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         }
     }
 
-    /** Filters short-lived FaceInfo coordinate jitter without changing Sony detection. */
+    /**
+     * One Euro filter in normalized face-relative coordinates. Slow motion
+     * receives stronger stabilization; fast motion raises the cutoff to reduce lag.
+     * A short, speed-gated prediction compensates for the time between FaceInfo
+     * delivery and drawing without extrapolating stationary eyes.
+     */
     private static final class EyePointFilter {
+        private static final long MISSING_EYE_GRACE_MS = 300L;
         private Point filtered;
+        // Prediction is kept separate so only the visual overlay consumes it.
+        private Point predicted;
+        private Point previousRaw;
         private Point pendingJump;
+        // The slow derivative remains the One Euro filter's input. A separate,
+        // faster derivative is used only for the visual prediction.
+        private float velocityX;
+        private float velocityY;
+        private float predictionVelocityX;
+        private float predictionVelocityY;
+        private static final float PREDICTION_VELOCITY_CUTOFF_HZ = 4.0f;
+        private static final float MAX_DISPLAY_PREDICTION_OFFSET = 150.0f;
+        private float lastPredictionSeconds;
+        private boolean lastPredictionApplied;
+        private boolean lastPredictionCapReached;
+        private boolean lastPredictionEnvelopeFallback;
         private long lastAt;
+        private long missingSince;
 
-        synchronized Point update(Point raw, long now, float baseAlpha) {
+        synchronized Point update(Point raw, long now, float sensitivityAlpha) {
+            clearPredictionDiagnostics();
             if (raw == null) {
+                if (filtered == null) {
+                    predicted = null;
+                    return null;
+                }
+                if (missingSince == 0L) missingSince = now;
+                if (now - missingSince <= MISSING_EYE_GRACE_MS) {
+                    // Hold both stable and visual positions through a brief
+                    // metadata gap. Never extrapolate while the eye is missing.
+                    predicted = copy(filtered);
+                    return copy(filtered);
+                }
+                // Expire once after the grace window; keep missingSince set so
+                // repeated null callbacks do not restart the hold interval.
                 filtered = null;
+                predicted = null;
+                previousRaw = null;
                 pendingJump = null;
+                velocityX = velocityY = 0.0f;
+                predictionVelocityX = predictionVelocityY = 0.0f;
                 lastAt = 0L;
                 return null;
             }
-            if (filtered == null || lastAt == 0L) {
+            missingSince = 0L;
+            // This filter operates in face-relative coordinates (normally
+            // +/-1000, with +/-1500 allowed by the padded face gate), not
+            // absolute preview coordinates. The current face rectangle is
+            // applied after filtering, so the eye follows face translation/scale
+            // immediately without carrying an old absolute position into it.
+            if (filtered == null || previousRaw == null || lastAt == 0L) {
                 filtered = copy(raw);
+                previousRaw = copy(raw);
                 pendingJump = null;
+                velocityX = velocityY = 0.0f;
+                predictionVelocityX = predictionVelocityY = 0.0f;
                 lastAt = now;
+                predicted = copy(filtered);
                 return copy(filtered);
             }
-            long elapsed = Math.max(1L, Math.min(500L, now - lastAt));
+
+            long elapsedMs = now - lastAt;
+            if (elapsedMs <= 0L) elapsedMs = 1L;
+            if (elapsedMs > 500L) {
+                filtered = copy(raw);
+                previousRaw = copy(raw);
+                pendingJump = null;
+                velocityX = velocityY = 0.0f;
+                predictionVelocityX = predictionVelocityY = 0.0f;
+                lastAt = now;
+                predicted = copy(filtered);
+                return copy(filtered);
+            }
+            float dt = Math.max(0.001f, Math.min(0.5f, elapsedMs / 1000.0f));
             int dx = raw.x - filtered.x;
             int dy = raw.y - filtered.y;
             double distance = Math.sqrt((double) dx * dx + (double) dy * dy);
-            // Reject isolated coordinate spikes. Accept a genuine large movement only
-            // after the next FaceInfo sample confirms approximately the same location.
-            double jumpLimit = Math.max(115.0, 900.0 * elapsed / 1000.0);
+
+            // Retain the existing two-sample spike guard; genuine large movements
+            // are accepted once the next FaceInfo sample confirms the new location.
+            double jumpLimit = Math.max(115.0, 900.0 * dt);
             if (distance > jumpLimit) {
                 if (pendingJump == null
                         || Math.abs(raw.x - pendingJump.x) > 85
                         || Math.abs(raw.y - pendingJump.y) > 85) {
                     pendingJump = copy(raw);
                     lastAt = now;
+                    previousRaw = copy(raw);
+                    velocityX *= 0.5f;
+                    velocityY *= 0.5f;
+                    predictionVelocityX *= 0.5f;
+                    predictionVelocityY *= 0.5f;
+                    predicted = predictedPoint(0.0f);
                     return copy(filtered);
                 }
                 filtered = copy(raw);
+                previousRaw = copy(raw);
                 pendingJump = null;
+                velocityX = velocityY = 0.0f;
+                predictionVelocityX = predictionVelocityY = 0.0f;
                 lastAt = now;
+                predicted = copy(filtered);
                 return copy(filtered);
             }
+
             pendingJump = null;
-            float alpha = baseAlpha;
-            if (distance > 55.0) alpha = Math.min(0.82f, alpha + 0.18f);
-            filtered.x += Math.round(dx * alpha);
-            filtered.y += Math.round(dy * alpha);
+            float minCutoff;
+            float beta;
+            if (sensitivityAlpha <= 0.25f) {
+                minCutoff = 0.70f;
+                beta = 0.008f;
+            } else if (sensitivityAlpha >= 0.55f) {
+                minCutoff = 2.00f;
+                beta = 0.025f;
+            } else {
+                minCutoff = 1.20f;
+                beta = 0.015f;
+            }
+
+            float rawVelocityX = (raw.x - previousRaw.x) / dt;
+            float rawVelocityY = (raw.y - previousRaw.y) / dt;
+            float derivativeAlpha = alpha(1.0f, dt);
+            velocityX += derivativeAlpha * (rawVelocityX - velocityX);
+            velocityY += derivativeAlpha * (rawVelocityY - velocityY);
+
+            // Faster prediction-only derivative. The One Euro derivative above
+            // remains at 1 Hz, preserving the stable filtered point behaviour.
+            float predictionDerivativeAlpha = alpha(PREDICTION_VELOCITY_CUTOFF_HZ, dt);
+            predictionVelocityX += predictionDerivativeAlpha
+                    * (rawVelocityX - predictionVelocityX);
+            predictionVelocityY += predictionDerivativeAlpha
+                    * (rawVelocityY - predictionVelocityY);
+
+            float cutoffX = minCutoff + beta * Math.abs(velocityX);
+            float cutoffY = minCutoff + beta * Math.abs(velocityY);
+            float alphaX = alpha(cutoffX, dt);
+            float alphaY = alpha(cutoffY, dt);
+            filtered.x += Math.round(alphaX * (raw.x - filtered.x));
+            filtered.y += Math.round(alphaY * (raw.y - filtered.y));
+            previousRaw = copy(raw);
             lastAt = now;
+
+            double predictionSpeed = Math.sqrt(
+                    (double) predictionVelocityX * predictionVelocityX
+                    + (double) predictionVelocityY * predictionVelocityY);
+            // Estimate the presentation lead from the actual interval between
+            // processed FaceInfo samples. A busy callback stream needs less
+            // prediction than a sparse one; keep a hard 72 ms ceiling.
+            float sampleIntervalSeconds = Math.min(0.12f, elapsedMs / 1000.0f);
+            float predictionSeconds = predictionSpeed >= 90.0
+                    ? sampleIntervalSeconds * 0.6f : 0.0f;
+            predicted = predictedPoint(predictionSeconds);
             return copy(filtered);
+        }
+
+        synchronized Point displayPoint() {
+            return copy(predicted == null ? filtered : predicted);
+        }
+
+        private void clearPredictionDiagnostics() {
+            lastPredictionSeconds = 0.0f;
+            lastPredictionApplied = false;
+            lastPredictionCapReached = false;
+            lastPredictionEnvelopeFallback = false;
+        }
+
+        synchronized String predictionVelocityText() {
+            return Math.round(predictionVelocityX) + "," + Math.round(predictionVelocityY);
+        }
+
+        synchronized int predictionHorizonMs() {
+            return Math.round(lastPredictionSeconds * 1000.0f);
+        }
+
+        synchronized boolean predictionApplied() {
+            return lastPredictionApplied;
+        }
+
+        synchronized boolean predictionCapReached() {
+            return lastPredictionCapReached;
+        }
+
+        synchronized boolean predictionEnvelopeFallback() {
+            return lastPredictionEnvelopeFallback;
+        }
+
+        private Point predictedPoint(float seconds) {
+            if (filtered == null) return null;
+            lastPredictionSeconds = Math.max(0.0f, seconds);
+            lastPredictionApplied = false;
+            lastPredictionCapReached = false;
+            lastPredictionEnvelopeFallback = false;
+            float offsetX = predictionVelocityX * seconds;
+            float offsetY = predictionVelocityY * seconds;
+            double distance = Math.sqrt(offsetX * offsetX + offsetY * offsetY);
+            // These are face-relative units, not full-frame preview units. The
+            // final pixel lead therefore scales with the detected face width.
+            if (distance > MAX_DISPLAY_PREDICTION_OFFSET) {
+                lastPredictionCapReached = true;
+                float scale = MAX_DISPLAY_PREDICTION_OFFSET / (float) distance;
+                offsetX *= scale;
+                offsetY *= scale;
+            }
+            // The filter works in face-relative coordinates. The input gate
+            // permits a 15% face-box margin, so retain that range here instead
+            // of incorrectly pinning a prediction to +/-1000.
+            int predictedX = Math.round(filtered.x + offsetX);
+            int predictedY = Math.round(filtered.y + offsetY);
+            // Do not extrapolate beyond the 15% padded face gate. Returning the
+            // last filtered point avoids a one-frame edge stall followed by a snap.
+            if (predictedX < -1300 || predictedX > 1300
+                    || predictedY < -1300 || predictedY > 1300) {
+                lastPredictionEnvelopeFallback = true;
+                return copy(filtered);
+            }
+            Point result = new Point(
+                    EyeFocusSettings.clamp(predictedX, -1500, 1500),
+                    EyeFocusSettings.clamp(predictedY, -1500, 1500));
+            lastPredictionApplied = seconds > 0.0f
+                    && (result.x != filtered.x || result.y != filtered.y);
+            return result;
+        }
+
+        private static float alpha(float cutoff, float dt) {
+            float safeCutoff = Math.max(0.01f, cutoff);
+            float tau = 1.0f / (float) (2.0 * Math.PI * safeCutoff);
+            return 1.0f / (1.0f + tau / dt);
         }
 
         synchronized void reset() {
             filtered = null;
+            predicted = null;
+            previousRaw = null;
             pendingJump = null;
+            velocityX = velocityY = 0.0f;
+            predictionVelocityX = predictionVelocityY = 0.0f;
+            clearPredictionDiagnostics();
             lastAt = 0L;
+            missingSince = 0L;
         }
 
         private static Point copy(Point point) {
@@ -170,23 +372,29 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     // pending data while the main thread is busy, avoiding a stale callback backlog.
     private final Object faceUpdateLock = new Object();
     private FaceInfo[] latestPendingFaces;
+    private long latestPendingFaceDeliveredAt;
+    private volatile long latestFaceInfoDeliveredAt;
     private boolean hasPendingFaceUpdate;
     private boolean faceProcessorQueued;
 
     private final Runnable faceProcessor = new Runnable() {
         public void run() {
             FaceInfo[] latest;
+            long deliveredAt;
             synchronized (faceUpdateLock) {
                 if (!hasPendingFaceUpdate) {
                     faceProcessorQueued = false;
                     return;
                 }
                 latest = latestPendingFaces;
+                deliveredAt = latestPendingFaceDeliveredAt;
                 latestPendingFaces = null;
+                latestPendingFaceDeliveredAt = 0L;
                 hasPendingFaceUpdate = false;
             }
             long startedAt = SystemClock.uptimeMillis();
-            processFaces(latest);
+            if (AppLog.isLoggingEnabled()) PerformanceMonitor.recordFaceDeliveryToProcess(startedAt, deliveredAt);
+            processFaces(latest, deliveredAt);
             if (AppLog.isLoggingEnabled()) PerformanceMonitor.recordFaceProcessed(
                     SystemClock.uptimeMillis() - startedAt);
             synchronized (faceUpdateLock) {
@@ -199,10 +407,11 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         }
     };
 
-    private void queueFaceUpdate(FaceInfo[] faces) {
+    private void queueFaceUpdate(FaceInfo[] faces, long deliveredAt) {
         synchronized (faceUpdateLock) {
             if (hasPendingFaceUpdate && AppLog.isLoggingEnabled()) PerformanceMonitor.recordFaceCoalesced();
             latestPendingFaces = faces == null ? null : (FaceInfo[]) faces.clone();
+            latestPendingFaceDeliveredAt = deliveredAt;
             hasPendingFaceUpdate = true;
             if (!faceProcessorQueued) {
                 faceProcessorQueued = true;
@@ -214,6 +423,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private void clearPendingFaceUpdates() {
         synchronized (faceUpdateLock) {
             latestPendingFaces = null;
+            latestPendingFaceDeliveredAt = 0L;
             hasPendingFaceUpdate = false;
             faceProcessorQueued = false;
             handler.removeCallbacks(faceProcessor);
@@ -222,7 +432,11 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     private SurfaceView previewView;
     private SurfaceHolder surfaceHolder;
-    private TextView statusView;
+    private View exposureBar;
+    private TextView shutterValueView;
+    private TextView apertureValueView;
+    private TextView exposureValueView;
+    private TextView isoValueView;
     private EyeFocusOverlay eyeOverlay;
 
     private CameraEx cameraEx;
@@ -238,12 +452,58 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private int[] magnificationRatios = new int[0];
     private boolean halfPressMagnificationEnabled;
     private boolean halfShutterHeld;
+    // Half-press-only mode waits before allowing any eye/face update to issue its first request.
+    private boolean halfPressMagnificationInitialReady;
+    private boolean halfPressMagnificationStartPending;
+    private long halfPressMagnificationPressedAt;
     private boolean polledHalfShutterPressed;
     // Ignore a one-off stale ScalarInput "pressed" value during Live View startup.
     private int halfShutterPressedPollSamples;
     // Once Android delivers S1 key events, do not let an unsynchronised ScalarInput
     // poll override those authoritative press/release transitions.
     private boolean androidHalfPressEventsSeen;
+    private final Runnable halfPressMagnificationStart = new Runnable() {
+        public void run() {
+            if (!halfPressMagnificationStartPending) return;
+            halfPressMagnificationStartPending = false;
+            if (!halfPressMagnificationEnabled || !halfShutterHeld) {
+                halfPressMagnificationInitialReady = false;
+                return;
+            }
+
+            // No S1-triggered or FaceInfo-triggered request is allowed before this point.
+            halfPressMagnificationInitialReady = true;
+            long now = SystemClock.uptimeMillis();
+            long heldMs = halfPressMagnificationPressedAt > 0L
+                    ? Math.max(0L, now - halfPressMagnificationPressedAt) : -1L;
+            if (AppLog.isLoggingEnabled()) AppLog.writeEvent(LiveViewActivity.this,
+                    "S1_MAGNIFICATION_START scheduledDelayMs="
+                            + HALF_PRESS_MAGNIFICATION_START_DELAY_MS
+                            + " actualHeldMs=" + heldMs);
+
+            Point target = currentMagnificationTarget(now);
+            if (target == null) {
+                if (AppLog.isLoggingEnabled()) AppLog.writeWarning(LiveViewActivity.this,
+                        "S1_MAGNIFICATION_START no current eye/face target; waiting for FaceInfo");
+                updateStatus("Half-press held - waiting for face/eye detection");
+                return;
+            }
+
+            updateEyeMagnification(target);
+            if (AppLog.isLoggingEnabled()) {
+                if (currentEye != null) {
+                    AppLog.writeEvent(LiveViewActivity.this,
+                            "S1 zoom target=eye ageMs="
+                                    + Math.max(0L, now - lastEyeSeenAt));
+                } else {
+                    AppLog.writeEvent(LiveViewActivity.this,
+                            "S1 zoom target=face-centre ageMs="
+                                    + Math.max(0L, now - lastTrackedFaceAt)
+                                    + " faceId=" + lastTrackedFaceId);
+                }
+            }
+        }
+    };
     // As with S1, Android's physical S2 down/up events take priority over
     // ScalarInput polling once this camera session has delivered the stream.
     private boolean androidFullShutterEventsSeen;
@@ -253,11 +513,17 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     // A timed-out Sony callback does not prove that the camera rejected the
     // request. Preserve this uncertainty until an explicit stop or state callback.
     private boolean magnificationMayBeActive;
-    private boolean magnificationRequestPending;
+    private volatile boolean magnificationListenerRegistered;
+    private volatile boolean magnificationRequestPending;
     private int magnificationTimeoutRetries;
+    private volatile int magnificationCommandSequence;
     private volatile long magnificationRequestStartedAt;
+    private volatile long magnificationRequestReturnedAt;
     private Runnable magnificationRequestTimeout;
-    private int magnificationRequestSequence;
+    // Latest desired centre while one native magnification command is in flight.
+    private Point pendingMagnificationTarget;
+    private long pendingMagnificationTargetAt;
+    private volatile int magnificationRequestSequence;
     private int magnificationChoice;
     private int selectedMagnificationLevel = -1;
     private int magnificationFactor = 100;
@@ -340,20 +606,45 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private int previewSequenceErrors;
     private boolean cameraReleasePending;
 
+    // Stable filtered points drive selection, sharpness and magnification.
     private volatile Point leftEyePoint;
     private volatile Point rightEyePoint;
     private volatile Point leftEyeForSharpness;
     private volatile Point rightEyeForSharpness;
+    // Predicted points are presentation-only: they position visible brackets
+    // slightly ahead without steering selection, sharpness or camera commands.
+    private volatile Point leftEyeDisplayPoint;
+    private volatile Point rightEyeDisplayPoint;
+    private volatile Point currentDisplayEye;
+    private Rect trackedFaceBounds;
+    // Reused scratch rectangle; EyeFocusOverlay takes its one defensive copy.
+    private final Rect paddedFaceBoundsScratch = new Rect();
+    // Keep Sony FaceInfo rectangles and eye landmarks in their supplied
+    // coordinate system throughout filtering and overlay rendering. The legacy
+    // Android CameraInfo orientation is not a reliable transform contract for
+    // the vendor-managed CameraEx preview on this camera.
     private final EyePointFilter leftEyeFilter = new EyePointFilter();
     private final EyePointFilter rightEyeFilter = new EyePointFilter();
     private int lastTrackedFaceId = -1;
     private long lastTrackedFaceAt;
+    private boolean hasLastTrackedFaceRect;
+    private int lastTrackedFaceLeft;
+    private int lastTrackedFaceTop;
+    private int lastTrackedFaceRight;
+    private int lastTrackedFaceBottom;
     private boolean autoSelectedLeft = true;
+    // Explicit side of the stable point returned by selectEye(), used to pair
+    // it with the corresponding presentation-only prediction.
+    private boolean selectedLeftSide = true;
+    private boolean pendingAutoEyeSelectionLeft;
+    private int pendingAutoEyeSelectionFrames;
     private final SharpnessMeter leftSharpness = new SharpnessMeter();
     private final SharpnessMeter rightSharpness = new SharpnessMeter();
     private long lastSharpnessSampleAt;
     private long lastSharpnessUiAt;
     private static final long EYE_OVERLAY_STALE_MS = 600L;
+    // One shared tolerance envelope is used by eye-point gating and overlay clipping.
+    private static final float FACE_EYE_GATE_PADDING_RATIO = 0.15f;
     // Bridge brief gaps in Sony eye metadata without keeping a stale face target indefinitely.
     private static final long FACE_CENTER_TARGET_MAX_AGE_MS = 2200L;
     private int eyeLossHoldSeconds = 4;
@@ -361,6 +652,13 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     private long lastEyeSeenAt;
     private long lastEyeLogAt;
+    // Previous raw FaceInfo geometry for opt-in per-sample lag diagnostics.
+    private long lastTrackingDiagnosticSampleAt;
+    private boolean hasTrackingDiagnosticFaceBaseline;
+    private int lastTrackingDiagnosticCenterX;
+    private int lastTrackingDiagnosticCenterY;
+    private int lastTrackingDiagnosticWidth;
+    private int lastTrackingDiagnosticHeight;
     private int lastEyeX = Integer.MIN_VALUE;
     private int lastEyeY = Integer.MIN_VALUE;
 
@@ -465,8 +763,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             new CameraEx.FaceDetectionListener() {
         public void onFaceDetected(final FaceInfo[] faces, CameraEx source) {
             if (source != cameraEx || !resumed) return;
-            if (AppLog.isLoggingEnabled()) PerformanceMonitor.recordFaceCallback(SystemClock.uptimeMillis());
-            queueFaceUpdate(faces);
+            long deliveredAt = SystemClock.uptimeMillis();
+            if (AppLog.isLoggingEnabled()) PerformanceMonitor.recordFaceCallback(deliveredAt);
+            queueFaceUpdate(faces, deliveredAt);
         }
     };
 
@@ -512,9 +811,56 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             new CameraEx.PreviewMagnificationListener() {
         public void onChanged(final boolean enabled, final int factor, final int level,
                               final Pair coords, final CameraEx source) {
-            handler.post(new Runnable() {
+            final long callbackArrivalAt = SystemClock.uptimeMillis();
+            final long callbackArrivalNs = System.nanoTime();
+            final int commandIdAtArrival = magnificationCommandSequence;
+            final int timeoutGenerationAtArrival = magnificationRequestSequence;
+            final boolean pendingAtArrival = magnificationRequestPending;
+            final long requestStartedAtArrival = magnificationRequestStartedAt;
+            final long requestReturnedAtArrival = magnificationRequestReturnedAt;
+            final String callbackThread = Thread.currentThread().getName();
+            if (AppLog.isLoggingEnabled()) {
+                AppLog.writeEvent(LiveViewActivity.this,
+                        "MAG_CALLBACK_ARRIVAL enabled=" + enabled
+                                + " factor=" + factor + " level=" + level
+                                + " coords=" + coords
+                                + " commandId=" + commandIdAtArrival
+                                + " timeoutGeneration=" + timeoutGenerationAtArrival
+                                + " pendingAtArrival=" + pendingAtArrival
+                                + " requestStartedAt=" + requestStartedAtArrival
+                                + " requestReturnedAt=" + requestReturnedAtArrival
+                                + " requestAgeMs=" + (requestStartedAtArrival > 0L
+                                    ? Math.max(0L, callbackArrivalAt - requestStartedAtArrival) : -1L)
+                                + " callbackThread=" + callbackThread
+                                + " sourceIsCurrent=" + (source == cameraEx));
+            }
+            boolean queued = handler.post(new Runnable() {
                 public void run() {
-                    if (source != cameraEx) return;
+                    long dispatchAt = SystemClock.uptimeMillis();
+                    long queueDelayUs = Math.max(0L, (System.nanoTime() - callbackArrivalNs) / 1000L);
+                    boolean pendingAtDispatch = magnificationRequestPending;
+                    int commandIdAtDispatch = magnificationCommandSequence;
+                    int timeoutGenerationAtDispatch = magnificationRequestSequence;
+                    if (AppLog.isLoggingEnabled()) {
+                        AppLog.writeEvent(LiveViewActivity.this,
+                                "MAG_CALLBACK_DISPATCH enabled=" + enabled
+                                        + " commandIdAtArrival=" + commandIdAtArrival
+                                        + " commandIdAtDispatch=" + commandIdAtDispatch
+                                        + " timeoutGenerationAtArrival=" + timeoutGenerationAtArrival
+                                        + " timeoutGenerationAtDispatch=" + timeoutGenerationAtDispatch
+                                        + " pendingAtArrival=" + pendingAtArrival
+                                        + " pendingAtDispatch=" + pendingAtDispatch
+                                        + " callbackToHandlerUs=" + queueDelayUs
+                                        + " requestAgeMs=" + (requestStartedAtArrival > 0L
+                                            ? Math.max(0L, dispatchAt - requestStartedAtArrival) : -1L)
+                                        + " handlerThread=" + Thread.currentThread().getName());
+                    }
+                    if (source != cameraEx) {
+                        if (AppLog.isLoggingEnabled()) AppLog.writeWarning(LiveViewActivity.this,
+                                "MAG_CALLBACK_IGNORED stale CameraEx source; commandIdAtArrival="
+                                        + commandIdAtArrival);
+                        return;
+                    }
                     if (enabled && ((halfPressMagnificationEnabled && !halfShutterHeld)
                             || capturing || shutterSequenceActive || cameraMenuOpen)) {
                         if (AppLog.isLoggingEnabled()) AppLog.writeEvent(LiveViewActivity.this,
@@ -525,11 +871,12 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     }
                     cancelMagnificationRequestTimeout();
                     if (magnificationRequestPending) {
-                        if (AppLog.isLoggingEnabled()) PerformanceMonitor.recordMagnificationCallback(SystemClock.uptimeMillis());
+                        if (AppLog.isLoggingEnabled()) PerformanceMonitor.recordMagnificationCallback(dispatchAt);
                     }
                     magnificationRequestPending = false;
                     magnificationTimeoutRetries = 0;
                     magnificationRequestStartedAt = 0L;
+                    magnificationRequestReturnedAt = 0L;
                     magnified = enabled;
                     magnificationMayBeActive = enabled;
                     magnificationFactor = enabled ? factor : 100;
@@ -542,6 +889,15 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     }
                     updateMagnifierLimit();
                     updateEyeOverlay();
+                    if (enabled) flushPendingMagnificationTarget();
+                    else pendingMagnificationTarget = null;
+                    if (AppLog.isLoggingEnabled()) {
+                        AppLog.writeEvent(LiveViewActivity.this,
+                                "MAG_CALLBACK_APPLIED enabled=" + enabled
+                                        + " commandIdAtArrival=" + commandIdAtArrival
+                                        + " pendingAtDispatch=" + pendingAtDispatch
+                                        + " effectiveCenter=(" + magnifierX + "," + magnifierY + ")");
+                    }
                     if (!enabled && pendingCaptureAfterMagnificationStop != null) {
                         final Runnable pendingCapture = pendingCaptureAfterMagnificationStop;
                         pendingCaptureAfterMagnificationStop = null;
@@ -571,13 +927,24 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                     }
                 }
             });
+            if (!queued && AppLog.isLoggingEnabled()) {
+                AppLog.writeWarning(LiveViewActivity.this, "MAG_CALLBACK_DISPATCH_FAILED handler rejected callback; commandId="
+                        + commandIdAtArrival + " enabled=" + enabled);
+            }
         }
 
         public void onInfoUpdated(boolean enabled, Pair coords, CameraEx source) {
-            if (source != cameraEx) return;
             if (AppLog.isLoggingEnabled()) {
-                if (AppLog.isLoggingEnabled()) AppLog.write(LiveViewActivity.this,
-                        "Native preview magnification info enabled=" + enabled + " coords=" + coords);
+                long callbackAt = SystemClock.uptimeMillis();
+                AppLog.writeEvent(LiveViewActivity.this,
+                        "MAG_INFO_UPDATED enabled=" + enabled + " coords=" + coords
+                                + " commandId=" + magnificationCommandSequence
+                                + " timeoutGeneration=" + magnificationRequestSequence
+                                + " pending=" + magnificationRequestPending
+                                + " requestAgeMs=" + (magnificationRequestStartedAt > 0L
+                                    ? Math.max(0L, callbackAt - magnificationRequestStartedAt) : -1L)
+                                + " callbackThread=" + Thread.currentThread().getName()
+                                + " sourceIsCurrent=" + (source == cameraEx));
             }
         }
     };
@@ -601,32 +968,29 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         lockedSubjectLastSeenAt = 0L;
         if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this, "Detection backend: Sony CameraEx human face detection only");
 
-        FrameLayout root = new FrameLayout(this);
+        // Keep the live image and eye overlay in their own region. The exposure
+        // strip occupies a separate opaque black row below the preview, so no text
+        // or translucent panel covers the scene being framed.
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.BLACK);
 
+        FrameLayout previewFrame = new FrameLayout(this);
         previewView = new SurfaceView(this);
         surfaceHolder = previewView.getHolder();
         surfaceHolder.setType(SurfaceHolder.SURFACE_TYPE_PUSH_BUFFERS);
         surfaceHolder.addCallback(this);
-        root.addView(previewView, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+        previewFrame.addView(previewView,
+                new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
 
         eyeOverlay = new EyeFocusOverlay(this);
         eyeOverlay.setClickable(false);
-        root.addView(eyeOverlay, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+        previewFrame.addView(eyeOverlay,
+                new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
 
-        statusView = new TextView(this);
-        statusView.setTextColor(Color.WHITE);
-        statusView.setTextSize(13);
-        statusView.setBackgroundColor(0xB8000000);
-        statusView.setPadding(dp(10), dp(5), dp(10), dp(5));
-        statusView.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
-        statusView.setMaxLines(3);
-        statusView.setText("Opening Sony camera...");
-        // Keep the entire HUD clear of the display's bottom edge, where the final
-        // text row was being clipped on the camera's live-view screen.
-        FrameLayout.LayoutParams hud = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
-        hud.setMargins(dp(6), 0, dp(6), dp(20));
-        root.addView(statusView, hud);
+        root.addView(previewFrame, new LinearLayout.LayoutParams(-1, 0, 1.0f));
+        exposureBar = createExposureBar();
+        root.addView(exposureBar, new LinearLayout.LayoutParams(-1, dp(27)));
 
         setContentView(root);
         if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this, "Live View opened. halfPressMagnification=" + halfPressMagnificationEnabled
@@ -652,13 +1016,16 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         // Start from released. The legacy ScalarInput status can briefly report a
         // stale press during Activity resume; the fallback poll debounces activation.
         halfShutterHeld = false;
+        halfPressMagnificationInitialReady = false;
+        halfPressMagnificationStartPending = false;
+        halfPressMagnificationPressedAt = 0L;
         polledHalfShutterPressed = false;
         halfShutterPressedPollSamples = 0;
         smoothedMagnificationEye = null;
         if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this,
                 "S1 startup state initialized as released; fallback press requires two consecutive pressed polls");
         if (eyeOverlay != null) eyeOverlay.setVisibility(View.VISIBLE);
-        if (statusView != null) statusView.setVisibility(View.VISIBLE);
+        if (exposureBar != null) exposureBar.setVisibility(View.VISIBLE);
         if (photoReviewReturnPending) {
             photoReviewReturnPending = false;
             // Reacquire face/eye coordinates after photo review; remain in full-frame mode.
@@ -701,6 +1068,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         handler.removeCallbacks(captureKeyMonitor);
         handler.removeCallbacks(playbackKeyMonitor);
         handler.removeCallbacks(halfPressKeyMonitor);
+        cancelPendingHalfPressMagnificationStart("activity pause");
+        halfPressMagnificationInitialReady = false;
+        halfPressMagnificationPressedAt = 0L;
         halfShutterHeld = false;
         polledHalfShutterPressed = false;
         halfShutterPressedPollSamples = 0;
@@ -764,6 +1134,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             if (normalCamera == null) throw new IllegalStateException("getNormalCamera returned null");
             disableCameraAutoReview();
             enableNativeDirectShutter();
+            registerExposureListeners();
 
             Camera.Parameters parameters = normalCamera.getParameters();
             Camera.Size size = parameters.getPreviewSize();
@@ -892,6 +1263,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             CameraEx.ParametersModifier modifier = cameraEx.createParametersModifier(parameters);
             magnificationLevels = modifier.getSupportedPreviewMagnification();
             cameraEx.setPreviewMagnificationListener(magnificationListener);
+            magnificationListenerRegistered = true;
+            if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this,
+                    "PreviewMagnificationListener registered before native magnification setup");
             ArrayList<Integer> cachedLevels = new ArrayList<Integer>();
             ArrayList<Integer> cachedRatios = new ArrayList<Integer>();
             StringBuilder values = new StringBuilder();
@@ -1122,6 +1496,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 faceDetectionStarted = false;
                 if (AppLog.isLoggingEnabled()) AppLog.writeWarning(this, "CameraEx face detection start failed: " + error);
             }
+            updateExposureInfo();
             handler.removeCallbacks(previewSequenceFallback);
             if (previewLumaSupported) {
                 handler.postDelayed(previewSequenceFallback, 1600L);
@@ -1163,6 +1538,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             }
         }
 
+        updateExposureInfo();
         handler.removeCallbacks(previewSequenceFallback);
         if (previewLumaSupported) {
             handler.postDelayed(previewSequenceFallback, 1600L);
@@ -1512,9 +1888,26 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         return lastSeen > 0L && now - lastSeen > eyeLossHoldSeconds * 1000L;
     }
 
-    private void processFaces(FaceInfo[] faces) {
+    private float faceRectIoU(FaceInfo face) {
+        if (face == null || face.rect == null || !hasLastTrackedFaceRect) return 0.0f;
+        int left = Math.max(lastTrackedFaceLeft, face.rect.left);
+        int top = Math.max(lastTrackedFaceTop, face.rect.top);
+        int right = Math.min(lastTrackedFaceRight, face.rect.right);
+        int bottom = Math.min(lastTrackedFaceBottom, face.rect.bottom);
+        long intersection = (long) Math.max(0, right - left)
+                * (long) Math.max(0, bottom - top);
+        long previousArea = (long) Math.max(0, lastTrackedFaceRight - lastTrackedFaceLeft)
+                * (long) Math.max(0, lastTrackedFaceBottom - lastTrackedFaceTop);
+        long currentArea = (long) Math.max(0, face.rect.right - face.rect.left)
+                * (long) Math.max(0, face.rect.bottom - face.rect.top);
+        long union = previousArea + currentArea - intersection;
+        return union > 0L ? intersection / (float) union : 0.0f;
+    }
+
+    private void processFaces(FaceInfo[] faces, long deliveredAt) {
         if (!resumed || cameraMenuOpen || cameraEx == null || capturing || shutterSequenceActive) return;
         long now = SystemClock.uptimeMillis();
+        latestFaceInfoDeliveredAt = deliveredAt > 0L ? deliveredAt : now;
 
         if (faces == null || faces.length == 0) {
             if (subjectLockEnabled && lockedSubjectFaceId >= 0
@@ -1530,6 +1923,8 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         FaceInfo best = null;
         FaceInfo previous = null;
         FaceInfo locked = null;
+        FaceInfo associated = null;
+        float bestAssociationIoU = 0.0f;
         long bestArea = -1;
         int bestScore = Integer.MIN_VALUE;
         for (int i = 0; i < faces.length; i++) {
@@ -1542,6 +1937,13 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             if (lastTrackedFaceId >= 0 && face.id == lastTrackedFaceId) previous = face;
             if (subjectLockEnabled && lockedSubjectFaceId >= 0
                     && face.id == lockedSubjectFaceId) locked = face;
+            if (hasLastTrackedFaceRect && face.rect != null) {
+                float overlap = faceRectIoU(face);
+                if (overlap > bestAssociationIoU) {
+                    bestAssociationIoU = overlap;
+                    associated = face;
+                }
+            }
             if (best == null || face.score > bestScore || (face.score == bestScore && area > bestArea)) {
                 best = face;
                 bestScore = face.score;
@@ -1554,6 +1956,14 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 // An explicitly locked subject wins even if another face scores higher.
                 best = locked;
                 lockedSubjectLastSeenAt = now;
+            } else if (associated != null && bestAssociationIoU >= 0.25f) {
+                // Sony face IDs can churn; retain the geometrically continuous subject.
+                best = associated;
+                if (best.id >= 0) lockedSubjectFaceId = best.id;
+                lockedSubjectLastSeenAt = now;
+                if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this,
+                        "Subject lock retained by face-rectangle IoU=" + bestAssociationIoU
+                                + " after FaceInfo ID change; new id=" + best.id);
             } else if (!subjectLockExpired(now)) {
                 // Do not jump to a different person during the configured hold interval.
                 return;
@@ -1571,6 +1981,11 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 && previous != null && now - lastTrackedFaceAt < 900L
                 && previous.score >= bestScore - 12) {
             best = previous;
+        } else if (best != null && (!subjectLockEnabled || lockedSubjectFaceId < 0)
+                && previous == null && associated != null && bestAssociationIoU >= 0.25f
+                && now - lastTrackedFaceAt < 1200L) {
+            // Prefer the face overlapping the previous subject when Sony changes IDs.
+            best = associated;
         }
         if (best == null) return;
 
@@ -1580,22 +1995,91 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this, "Subject lock acquired: FaceInfo id=" + lockedSubjectFaceId);
         }
 
+        // Known-ID changes use the face-association boundary. If either ID is
+        // unknown (including consecutive -1 samples), use a stricter geometry
+        // threshold so a fast-moving continuous face is less likely to reset.
+        boolean idChanged = lastTrackedFaceId >= 0 && best.id >= 0
+                && best.id != lastTrackedFaceId;
+        boolean idUnavailable = lastTrackedFaceId < 0 || best.id < 0;
+        float previousFaceIoU = hasLastTrackedFaceRect ? faceRectIoU(best) : 0.0f;
+        float subjectResetIoUThreshold = idUnavailable ? 0.15f : 0.25f;
+        boolean subjectReplaced = (idChanged || idUnavailable)
+                && hasLastTrackedFaceRect
+                && previousFaceIoU < subjectResetIoUThreshold;
+        if (subjectReplaced) {
+            leftEyeFilter.reset();
+            rightEyeFilter.reset();
+            leftEyePoint = rightEyePoint = null;
+            leftEyeDisplayPoint = rightEyeDisplayPoint = null;
+            currentEye = currentDisplayEye = null;
+            leftEyeForSharpness = rightEyeForSharpness = null;
+            leftSharpness.reset();
+            rightSharpness.reset();
+            autoSelectedLeft = true;
+            selectedLeftSide = true;
+            pendingAutoEyeSelectionLeft = false;
+            pendingAutoEyeSelectionFrames = 0;
+            smoothedMagnificationEye = null;
+            lastEyeSeenAt = 0L;
+            lastEyeX = lastEyeY = Integer.MIN_VALUE;
+            lastTrackingDiagnosticSampleAt = 0L;
+            hasTrackingDiagnosticFaceBaseline = false;
+            if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this,
+                    "Eye filters reset after subject identity discontinuity: oldId="
+                            + lastTrackedFaceId + " newId=" + best.id
+                            + " IoU=" + previousFaceIoU
+                            + " resetThreshold=" + subjectResetIoUThreshold);
+        }
         lastTrackedFaceId = best.id;
         lastTrackedFaceAt = now;
+        if (best.rect != null && best.rect.right > best.rect.left
+                && best.rect.bottom > best.rect.top) {
+            hasLastTrackedFaceRect = true;
+            lastTrackedFaceLeft = best.rect.left;
+            lastTrackedFaceTop = best.rect.top;
+            lastTrackedFaceRight = best.rect.right;
+            lastTrackedFaceBottom = best.rect.bottom;
+        } else {
+            hasLastTrackedFaceRect = false;
+        }
+        trackedFaceBounds = normalizeFaceBounds(best.rect);
         currentFaceCenter = null;
-        if (best.rect != null && best.rect.width() > 0 && best.rect.height() > 0) {
-            currentFaceCenter = normalizePoint(new Point(best.rect.centerX(), best.rect.centerY()));
+        if (trackedFaceBounds != null) {
+            currentFaceCenter = new Point(trackedFaceBounds.centerX(),
+                    trackedFaceBounds.centerY());
         }
 
-        Point rawLeft = normalizePoint(best.leftEye);
-        Point rawRight = normalizePoint(best.rightEye);
+        // Smooth each eye relative to the moving face rectangle. This removes
+        // the absolute-coordinate lag that used to leave filtered eyes behind
+        // while the face box translated or changed size.
+        // Do not snap real eye landmarks to the current face-box edge. Use a
+        // loose 15% padded gate to reject unrelated points, then preserve the
+        // original point through face-relative filtering.
+        Point sonyLeft = normalizePoint(best.leftEye);
+        Point sonyRight = normalizePoint(best.rightEye);
+        Point rawLeft = gatePointToFace(sonyLeft, trackedFaceBounds);
+        Point rawRight = gatePointToFace(sonyRight, trackedFaceBounds);
+        Point relativeLeft = toFaceRelative(rawLeft, trackedFaceBounds);
+        Point relativeRight = toFaceRelative(rawRight, trackedFaceBounds);
+        // Keep ungated Sony-relative offsets for opt-in vendor-lag diagnostics.
+        Point diagnosticRelativeLeft = toFaceRelative(sonyLeft, trackedFaceBounds);
+        Point diagnosticRelativeRight = toFaceRelative(sonyRight, trackedFaceBounds);
         float alpha = sensitivity == EyeFocusSettings.SENS_LOW ? 0.24f
                 : (sensitivity == EyeFocusSettings.SENS_HIGH ? 0.58f : 0.40f);
-        Point filteredLeft = leftEyeFilter.update(rawLeft, now, alpha);
-        Point filteredRight = rightEyeFilter.update(rawRight, now, alpha);
+        Point filteredLeft = fromFaceRelative(
+                leftEyeFilter.update(relativeLeft, now, alpha), trackedFaceBounds);
+        Point filteredRight = fromFaceRelative(
+                rightEyeFilter.update(relativeRight, now, alpha), trackedFaceBounds);
+        Point displayLeft = fromFaceRelative(leftEyeFilter.displayPoint(), trackedFaceBounds);
+        Point displayRight = fromFaceRelative(rightEyeFilter.displayPoint(), trackedFaceBounds);
+        if (AppLog.isLoggingEnabled()) {
+            PerformanceMonitor.recordFaceDeliveryToFilter(SystemClock.uptimeMillis(), latestFaceInfoDeliveredAt);
+        }
         leftEyePoint = filteredLeft;
         rightEyePoint = filteredRight;
-        // Keep sharpness sampling at the same filtered eye anchors used by the UI.
+        leftEyeDisplayPoint = displayLeft;
+        rightEyeDisplayPoint = displayRight;
+        // Sharpness always samples stable, non-predicted eye positions.
         leftEyeForSharpness = copyPoint(filteredLeft);
         rightEyeForSharpness = copyPoint(filteredRight);
         Point eye = selectEye(best);
@@ -1603,11 +2087,16 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             // A face can remain detected after its eye points disappear (blink,
             // profile turn, partial occlusion). Never keep drawing the previous eye.
             currentEye = null;
+            currentDisplayEye = null;
             leftEyeForSharpness = null;
             rightEyeForSharpness = null;
             smoothedMagnificationEye = null;
             leftSharpness.reset();
             rightSharpness.reset();
+            logTrackingSample(now, best.id, sonyLeft, sonyRight,
+                    rawLeft, rawRight, diagnosticRelativeLeft, diagnosticRelativeRight,
+                    relativeLeft, relativeRight, filteredLeft, filteredRight,
+                    displayLeft, displayRight, null);
             Point fallbackTarget = currentMagnificationTarget(now);
             if ((!halfPressMagnificationEnabled || halfShutterHeld) && fallbackTarget != null) {
                 updateEyeMagnification(fallbackTarget);
@@ -1626,6 +2115,13 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         }
 
         currentEye = new Point(eye.x, eye.y);
+        // The explicit selected-side flag pairs the stable selection with
+        // its corresponding presentation-only prediction.
+        currentDisplayEye = selectedLeftSide ? displayLeft : displayRight;
+        logTrackingSample(now, best.id, sonyLeft, sonyRight,
+                rawLeft, rawRight, diagnosticRelativeLeft, diagnosticRelativeRight,
+                relativeLeft, relativeRight, filteredLeft, filteredRight,
+                displayLeft, displayRight, currentEye);
         if (!halfPressMagnificationEnabled || halfShutterHeld) {
             updateEyeMagnification(currentEye);
         }
@@ -1665,45 +2161,134 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         return null;
     }
 
+    private Point freshMagnificationTarget(long now) {
+        if (currentEye != null && lastEyeSeenAt > 0L && now - lastEyeSeenAt <= 350L) {
+            return currentEye;
+        }
+        if (currentFaceCenter != null && lastTrackedFaceAt > 0L
+                && now - lastTrackedFaceAt <= 350L) {
+            return currentFaceCenter;
+        }
+        return null;
+    }
+
     private Point selectEye(FaceInfo face) {
         Point left = leftEyePoint;
         Point right = rightEyePoint;
 
         if (eyeSelection == EyeFocusSettings.EYE_LEFT) {
+            selectedLeftSide = left != null;
             return left != null ? left : right;
         }
         if (eyeSelection == EyeFocusSettings.EYE_RIGHT) {
+            selectedLeftSide = right == null;
             return right != null ? right : left;
         }
-        if (left == null) return right;
-        if (right == null) return left;
+        if (left == null) {
+            selectedLeftSide = false;
+            return right;
+        }
+        if (right == null) {
+            selectedLeftSide = true;
+            return left;
+        }
 
         // AUTO prefers the eye nearer frame centre, but requires a clear margin
         // before switching sides so tiny coordinate noise cannot alternate eyes.
         long leftDistance = (long) left.x * left.x + (long) left.y * left.y;
         long rightDistance = (long) right.x * right.x + (long) right.y * right.y;
-        if (autoSelectedLeft) {
-            if (rightDistance + 3600L < leftDistance) autoSelectedLeft = false;
-        } else if (leftDistance + 3600L < rightDistance) {
-            autoSelectedLeft = true;
+        boolean switchRequested = autoSelectedLeft
+                ? rightDistance + 3600L < leftDistance
+                : leftDistance + 3600L < rightDistance;
+        if (switchRequested) {
+            boolean requestedLeft = !autoSelectedLeft;
+            if (pendingAutoEyeSelectionFrames > 0
+                    && pendingAutoEyeSelectionLeft == requestedLeft) {
+                pendingAutoEyeSelectionFrames++;
+            } else {
+                pendingAutoEyeSelectionLeft = requestedLeft;
+                pendingAutoEyeSelectionFrames = 1;
+            }
+            if (pendingAutoEyeSelectionFrames >= 2) {
+                autoSelectedLeft = requestedLeft;
+                pendingAutoEyeSelectionFrames = 0;
+            }
+        } else {
+            pendingAutoEyeSelectionFrames = 0;
         }
-        return autoSelectedLeft ? left : right;
+        selectedLeftSide = autoSelectedLeft;
+        return selectedLeftSide ? left : right;
+    }
+
+    private Rect normalizeFaceBounds(Rect source) {
+        if (source == null || source.right <= source.left || source.bottom <= source.top) {
+            return null;
+        }
+        // Camera.Face / Sony FaceInfo rectangles use normalized sensor coordinates.
+        // Unlike eye landmarks, a face rectangle is allowed to extend beyond
+        // -1000..1000 at the edge of the field of view. Do not clamp or interpret
+        // those valid over-range edges as preview-pixel coordinates.
+        return new Rect(source);
+    }
+
+    private static Point gatePointToFace(Point point, Rect bounds) {
+        if (point == null || bounds == null) return point;
+        if (bounds.right <= bounds.left || bounds.bottom <= bounds.top) return null;
+        // Apply the shared 15% envelope directly, without allocating a Rect for
+        // each eye on every FaceInfo callback.
+        int padX = Math.max(1,
+                Math.round(bounds.width() * FACE_EYE_GATE_PADDING_RATIO));
+        int padY = Math.max(1,
+                Math.round(bounds.height() * FACE_EYE_GATE_PADDING_RATIO));
+        if (point.x < bounds.left - padX || point.x > bounds.right + padX
+                || point.y < bounds.top - padY || point.y > bounds.bottom + padY) return null;
+        return point;
+    }
+
+    private Rect paddedFaceBoundsForOverlay() {
+        Rect bounds = trackedFaceBounds;
+        if (bounds == null || bounds.right <= bounds.left || bounds.bottom <= bounds.top) {
+            return null;
+        }
+        int padX = Math.max(1,
+                Math.round(bounds.width() * FACE_EYE_GATE_PADDING_RATIO));
+        int padY = Math.max(1,
+                Math.round(bounds.height() * FACE_EYE_GATE_PADDING_RATIO));
+        paddedFaceBoundsScratch.set(bounds.left - padX, bounds.top - padY,
+                bounds.right + padX, bounds.bottom + padY);
+        return paddedFaceBoundsScratch;
     }
 
     private Point normalizePoint(Point source) {
         if (source == null) return null;
-        int x = source.x;
-        int y = source.y;
+        // FaceInfo eye landmarks share Camera.Face's normalized sensor space.
+        // Values outside that range are unsupported/sentinel metadata, not pixels.
+        if (source.x < -1000 || source.x > 1000
+                || source.y < -1000 || source.y > 1000) return null;
+        return new Point(source.x, source.y);
+    }
 
-        // Sony's FaceInfo points normally use Camera's -1000..1000 coordinate space.
-        // If a firmware build instead supplies preview pixels, convert those to the same range.
-        if ((Math.abs(x) > 1000 || Math.abs(y) > 1000)
-                && previewWidth > 0 && previewHeight > 0) {
-            x = (int) Math.round((x * 2000.0 / previewWidth) - 1000.0);
-            y = (int) Math.round((y * 2000.0 / previewHeight) - 1000.0);
+    private Point toFaceRelative(Point point, Rect bounds) {
+        if (point == null) return null;
+        if (bounds == null || bounds.width() <= 0 || bounds.height() <= 0) {
+            return copyPoint(point);
         }
-        return new Point(EyeFocusSettings.clamp(x, -1000, 1000),
-                EyeFocusSettings.clamp(y, -1000, 1000));
+        int x = Math.round((point.x - bounds.centerX()) * 2000.0f / bounds.width());
+        int y = Math.round((point.y - bounds.centerY()) * 2000.0f / bounds.height());
+        // The loose input gate allows an eye to lie just beyond a tight
+        // FaceInfo rectangle; preserve that offset instead of snapping it.
+        return new Point(EyeFocusSettings.clamp(x, -1500, 1500),
+                EyeFocusSettings.clamp(y, -1500, 1500));
+    }
+
+    private Point fromFaceRelative(Point relative, Rect bounds) {
+        if (relative == null) return null;
+        if (bounds == null || bounds.width() <= 0 || bounds.height() <= 0) {
+            return copyPoint(relative);
+        }
+        int x = bounds.centerX() + Math.round(relative.x * bounds.width() / 2000.0f);
+        int y = bounds.centerY() + Math.round(relative.y * bounds.height() / 2000.0f);
+        return new Point(x, y);
     }
 
     private void capture() {
@@ -2071,7 +2656,9 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             try { cameraEx.stopFaceDetection(); } catch (Throwable ignored) {}
             try { cameraEx.stopPreviewMagnification(); } catch (Throwable ignored) {}
             try { cameraEx.setPreviewMagnificationListener(null); } catch (Throwable ignored) {}
+            magnificationListenerRegistered = false;
             try { cameraEx.setFaceDetectionListener(null); } catch (Throwable ignored) {}
+            clearExposureListeners();
         }
         if (normalCamera != null) {
             try { normalCamera.setPreviewCallback(null); } catch (Throwable ignored) {}
@@ -2104,9 +2691,15 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private void clearEyeOverlayTargets() {
+        trackedFaceBounds = null;
         currentEye = null;
+        currentDisplayEye = null;
+        lastTrackingDiagnosticSampleAt = 0L;
+        hasTrackingDiagnosticFaceBaseline = false;
         leftEyePoint = null;
         rightEyePoint = null;
+        leftEyeDisplayPoint = null;
+        rightEyeDisplayPoint = null;
         leftEyeForSharpness = null;
         rightEyeForSharpness = null;
         leftEyeFilter.reset();
@@ -2118,11 +2711,21 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private void resetEyeTrackingFilters() {
+        trackedFaceBounds = null;
+        leftEyeDisplayPoint = null;
+        rightEyeDisplayPoint = null;
+        currentDisplayEye = null;
+        lastTrackingDiagnosticSampleAt = 0L;
+        hasTrackingDiagnosticFaceBaseline = false;
         leftEyeFilter.reset();
         rightEyeFilter.reset();
         lastTrackedFaceId = -1;
         lastTrackedFaceAt = 0L;
+        hasLastTrackedFaceRect = false;
         autoSelectedLeft = true;
+        selectedLeftSide = true;
+        pendingAutoEyeSelectionLeft = false;
+        pendingAutoEyeSelectionFrames = 0;
         lockedSubjectFaceId = -1;
         lockedSubjectLastSeenAt = 0L;
         currentFaceCenter = null;
@@ -2131,6 +2734,109 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
 
     private static Point copyPoint(Point point) {
         return point == null ? null : new Point(point.x, point.y);
+    }
+
+    private static String pointText(Point point) {
+        return point == null ? "none" : point.x + "," + point.y;
+    }
+
+    private static String pointDeltaText(Point display, Point stable) {
+        if (display == null || stable == null) return "none";
+        return (display.x - stable.x) + "," + (display.y - stable.y);
+    }
+
+    /**
+     * Per-sample trace for offline separation of app-side lag from FaceInfo
+     * metadata lag. This runs only during an explicitly enabled log session.
+     */
+    private void logTrackingSample(long now, int faceId,
+                                   Point sonyLeft, Point sonyRight,
+                                   Point acceptedLeft, Point acceptedRight,
+                                   Point diagnosticRelativeLeft, Point diagnosticRelativeRight,
+                                   Point acceptedRelativeLeft, Point acceptedRelativeRight,
+                                   Point stableLeft, Point stableRight,
+                                   Point displayLeft, Point displayRight,
+                                   Point selectedEye) {
+        if (!AppLog.isLoggingEnabled()) {
+            lastTrackingDiagnosticSampleAt = 0L;
+            hasTrackingDiagnosticFaceBaseline = false;
+            return;
+        }
+
+        Rect bounds = trackedFaceBounds;
+        long sampleIntervalMs = lastTrackingDiagnosticSampleAt > 0L
+                ? Math.max(0L, now - lastTrackingDiagnosticSampleAt) : 0L;
+        int centerX = bounds == null ? 0 : bounds.centerX();
+        int centerY = bounds == null ? 0 : bounds.centerY();
+        int width = bounds == null ? 0 : bounds.width();
+        int height = bounds == null ? 0 : bounds.height();
+        float centerVelocityX = 0.0f;
+        float centerVelocityY = 0.0f;
+        float widthRate = 0.0f;
+        float heightRate = 0.0f;
+        if (bounds != null && hasTrackingDiagnosticFaceBaseline && sampleIntervalMs > 0L) {
+            float scale = 1000.0f / sampleIntervalMs;
+            centerVelocityX = (centerX - lastTrackingDiagnosticCenterX) * scale;
+            centerVelocityY = (centerY - lastTrackingDiagnosticCenterY) * scale;
+            widthRate = (width - lastTrackingDiagnosticWidth) * scale;
+            heightRate = (height - lastTrackingDiagnosticHeight) * scale;
+        }
+
+        long deliveryAgeMs = latestFaceInfoDeliveredAt > 0L
+                ? Math.max(0L, now - latestFaceInfoDeliveredAt) : -1L;
+        String faceText = bounds == null ? "none"
+                : centerX + "," + centerY + " size=" + width + "x" + height;
+        String selectedSide = selectedEye == null ? "none" : (selectedLeftSide ? "L" : "R");
+        AppLog.writeEvent(this,
+                "TRACK_SAMPLE sampleUptimeMs=" + now
+                        + " deliveredUptimeMs=" + latestFaceInfoDeliveredAt
+                        + " deliveryAgeMs=" + deliveryAgeMs
+                        + " sampleIntervalMs=" + sampleIntervalMs
+                        + " faceId=" + faceId
+                        + " faceCenterSize=" + faceText
+                        + " faceCenterVelocity=" + Math.round(centerVelocityX)
+                        + "," + Math.round(centerVelocityY)
+                        + " faceSizeRate=" + Math.round(widthRate)
+                        + "," + Math.round(heightRate)
+                        + " leftSony=" + pointText(sonyLeft)
+                        + " leftGate=" + pointText(acceptedLeft)
+                        + " leftRelSony=" + pointText(diagnosticRelativeLeft)
+                        + " leftRelGate=" + pointText(acceptedRelativeLeft)
+                        + " leftStable=" + pointText(stableLeft)
+                        + " leftDisplay=" + pointText(displayLeft)
+                        + " leftDisplayLead=" + pointDeltaText(displayLeft, stableLeft)
+                        + " leftPredVelocity=" + leftEyeFilter.predictionVelocityText()
+                        + " leftPredHorizonMs=" + leftEyeFilter.predictionHorizonMs()
+                        + " leftPredApplied=" + leftEyeFilter.predictionApplied()
+                        + " leftPredCapReached=" + leftEyeFilter.predictionCapReached()
+                        + " leftPredEnvelopeFallback=" + leftEyeFilter.predictionEnvelopeFallback()
+                        + " rightSony=" + pointText(sonyRight)
+                        + " rightGate=" + pointText(acceptedRight)
+                        + " rightRelSony=" + pointText(diagnosticRelativeRight)
+                        + " rightRelGate=" + pointText(acceptedRelativeRight)
+                        + " rightStable=" + pointText(stableRight)
+                        + " rightDisplay=" + pointText(displayRight)
+                        + " rightDisplayLead=" + pointDeltaText(displayRight, stableRight)
+                        + " rightPredVelocity=" + rightEyeFilter.predictionVelocityText()
+                        + " rightPredHorizonMs=" + rightEyeFilter.predictionHorizonMs()
+                        + " rightPredApplied=" + rightEyeFilter.predictionApplied()
+                        + " rightPredCapReached=" + rightEyeFilter.predictionCapReached()
+                        + " rightPredEnvelopeFallback=" + rightEyeFilter.predictionEnvelopeFallback()
+                        + " selected=" + selectedSide
+                        + " overlay=" + (eyeOverlay == null ? 0 : eyeOverlay.getWidth())
+                        + "x" + (eyeOverlay == null ? 0 : eyeOverlay.getHeight())
+                        + " cameraPreview=" + previewWidth + "x" + previewHeight);
+
+        lastTrackingDiagnosticSampleAt = now;
+        if (bounds != null) {
+            hasTrackingDiagnosticFaceBaseline = true;
+            lastTrackingDiagnosticCenterX = centerX;
+            lastTrackingDiagnosticCenterY = centerY;
+            lastTrackingDiagnosticWidth = width;
+            lastTrackingDiagnosticHeight = height;
+        } else {
+            hasTrackingDiagnosticFaceBaseline = false;
+        }
     }
 
     private SharpnessMeter selectedSharpnessMeter() {
@@ -2149,13 +2855,15 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private void updateEyeOverlay() {
         if (eyeOverlay != null) {
             SharpnessMeter selected = selectedSharpnessMeter();
-            eyeOverlay.setTargets(leftEyePoint, rightEyePoint, currentEye, magnified,
+            eyeOverlay.setTargets(leftEyeDisplayPoint, rightEyeDisplayPoint,
+                    currentDisplayEye, paddedFaceBoundsForOverlay(), magnified,
                     false, magnifierX, magnifierY, magnificationFactor,
                     leftSharpness.available, leftSharpness.good, leftSharpness.score,
                     rightSharpness.available, rightSharpness.good, rightSharpness.score,
                     selected != null && selected.available,
                     selected != null && selected.good,
-                    selected == null ? 0.0f : selected.score);
+                    selected == null ? 0.0f : selected.score,
+                    latestFaceInfoDeliveredAt);
         }
     }
 
@@ -2292,23 +3000,247 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private void updateStatus(String message) {
+        // Retain the latest operational message for diagnostics, but do not paint
+        // it over the live image. The bottom strip is reserved for exposure data.
         lastStatusMessage = message;
-        String focusText = "L " + scoreText(leftSharpness) + "  R " + scoreText(rightSharpness);
-        String holdText = eyeLossHoldSeconds == 0 ? "HOLD:SHUTTER"
-                : "HOLD:" + eyeLossHoldSeconds + "s";
-        holdText += "  MIN SS:" + EyeFocusSettings.minAutoIsoShutterLabel(
-                minimumShutterSpeedDenominator);
-        String previewText = previewCallbackSeen ? "PV:ANDROID"
-                : (previewSequenceFrameSeen ? "PV:SONY"
-                : (previewSequenceFailed ? "PV:N/A" : "PV:WAIT"));
-        final String controls = shutterSequenceActive
-                ? "S2: PHOTO  |  HOLD: CONTINUOUS  |  RELEASE: STOP"
-                : (halfPressMagnificationEnabled
-                    ? "S1: MAGNIFY  |  PLAY: PHOTO  |  S2: CAPTURE"
-                    : "PLAY: PHOTO  |  S2: CAPTURE  |  MENU: CAMERA");
-        final String text = message + "\n" + focusText + "  |  " + holdText
-                + "  |  " + previewText + "\n" + controls;
-        if (statusView != null) statusView.setText(text);
+    }
+
+    private LinearLayout createExposureBar() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(4), 0, dp(4), 0);
+        bar.setBackgroundColor(0xFF080808);
+
+        addExposureCell(bar, "SHUTTER", 0);
+        addExposureDivider(bar);
+        addExposureCell(bar, "APERTURE", 1);
+        addExposureDivider(bar);
+        addExposureCell(bar, "EV", 2);
+        addExposureDivider(bar);
+        addExposureCell(bar, "ISO", 3);
+        return bar;
+    }
+
+    private void addExposureCell(LinearLayout bar, String label, int field) {
+        LinearLayout cell = new LinearLayout(this);
+        cell.setOrientation(LinearLayout.HORIZONTAL);
+        cell.setGravity(Gravity.CENTER);
+        cell.setPadding(dp(1), 0, dp(1), 0);
+
+        TextView title = new TextView(this);
+        title.setText(label);
+        title.setTextColor(0xFF929292);
+        title.setTextSize(8);
+        title.setGravity(Gravity.CENTER_VERTICAL);
+        title.setSingleLine(true);
+
+        TextView value = new TextView(this);
+        value.setText("--");
+        value.setTextColor(Color.WHITE);
+        value.setTextSize(12);
+        value.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        value.setGravity(Gravity.CENTER_VERTICAL);
+        value.setSingleLine(true);
+
+        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(-2, -2);
+        titleParams.rightMargin = dp(3);
+        cell.addView(title, titleParams);
+        cell.addView(value, new LinearLayout.LayoutParams(-2, -2));
+
+        if (field == 0) shutterValueView = value;
+        else if (field == 1) apertureValueView = value;
+        else if (field == 2) exposureValueView = value;
+        else isoValueView = value;
+
+        bar.addView(cell, new LinearLayout.LayoutParams(0, -1, 1.0f));
+    }
+
+    private void addExposureDivider(LinearLayout bar) {
+        View divider = new View(this);
+        divider.setBackgroundColor(0xFF303030);
+        bar.addView(divider, new LinearLayout.LayoutParams(dp(1), dp(18)));
+    }
+
+    private void registerExposureListeners() {
+        if (cameraEx == null) return;
+        final CameraEx source = cameraEx;
+
+        try {
+            source.setApertureChangeListener(new CameraEx.ApertureChangeListener() {
+                public void onApertureChange(final CameraEx.ApertureInfo info, CameraEx camera) {
+                    if (camera != source || info == null) return;
+                    final int aperture = info.currentAperture;
+                    handler.post(new Runnable() {
+                        public void run() {
+                            if (source == cameraEx && apertureValueView != null) {
+                                apertureValueView.setText(formatAperture(aperture));
+                            }
+                        }
+                    });
+                }
+            });
+        } catch (Throwable error) {
+            if (AppLog.isLoggingEnabled()) AppLog.writeWarning(this,
+                    "Aperture change listener unavailable: " + error);
+        }
+
+        try {
+            source.setShutterSpeedChangeListener(new CameraEx.ShutterSpeedChangeListener() {
+                public void onShutterSpeedChange(final CameraEx.ShutterSpeedInfo info, CameraEx camera) {
+                    if (camera != source || info == null) return;
+                    final Pair<Integer, Integer> speed = new Pair<Integer, Integer>(
+                            Integer.valueOf(info.currentShutterSpeed_n),
+                            Integer.valueOf(info.currentShutterSpeed_d));
+                    handler.post(new Runnable() {
+                        public void run() {
+                            if (source == cameraEx && shutterValueView != null) {
+                                shutterValueView.setText(formatShutterSpeed(speed));
+                            }
+                        }
+                    });
+                }
+            });
+        } catch (Throwable error) {
+            if (AppLog.isLoggingEnabled()) AppLog.writeWarning(this,
+                    "Shutter-speed change listener unavailable: " + error);
+        }
+
+        try {
+            source.setAutoISOSensitivityListener(new CameraEx.AutoISOSensitivityListener() {
+                public void onChanged(final int iso, CameraEx camera) {
+                    if (camera != source) return;
+                    handler.post(new Runnable() {
+                        public void run() {
+                            if (source == cameraEx && isoValueView != null) {
+                                isoValueView.setText(formatIso(iso));
+                            }
+                        }
+                    });
+                }
+            });
+        } catch (Throwable error) {
+            if (AppLog.isLoggingEnabled()) AppLog.writeWarning(this,
+                    "Auto ISO change listener unavailable: " + error);
+        }
+
+        // This listener also catches manual ISO changes and refreshes EV compensation
+        // from the parameters object supplied by Sony, without another getParameters call.
+        try {
+            source.setSettingChangedListener(new CameraEx.SettingChangedListener() {
+                public void onChanged(final int[] types, final Camera.Parameters parameters,
+                                      CameraEx camera) {
+                    if (camera != source || parameters == null) return;
+                    boolean isoChanged = false;
+                    if (types != null) {
+                        for (int i = 0; i < types.length; i++) {
+                            if (types[i] == CameraEx.SettingChangedListener.TYPE_ISO_SENSITIVITY) {
+                                isoChanged = true;
+                                break;
+                            }
+                        }
+                    }
+                    final String compensation = formatExposureCompensation(parameters);
+                    final String iso = isoChanged ? readIso(source, parameters) : null;
+                    handler.post(new Runnable() {
+                        public void run() {
+                            if (source != cameraEx) return;
+                            if (exposureValueView != null) exposureValueView.setText(compensation);
+                            if (iso != null && isoValueView != null) isoValueView.setText(iso);
+                        }
+                    });
+                }
+            });
+        } catch (Throwable error) {
+            if (AppLog.isLoggingEnabled()) AppLog.writeWarning(this,
+                    "Camera setting change listener unavailable: " + error);
+        }
+    }
+
+    private void clearExposureListeners() {
+        if (cameraEx == null) return;
+        try { cameraEx.setApertureChangeListener(null); } catch (Throwable ignored) {}
+        try { cameraEx.setShutterSpeedChangeListener(null); } catch (Throwable ignored) {}
+        try { cameraEx.setAutoISOSensitivityListener(null); } catch (Throwable ignored) {}
+        try { cameraEx.setSettingChangedListener(null); } catch (Throwable ignored) {}
+    }
+
+    private static String readIso(CameraEx source, Camera.Parameters parameters) {
+        try {
+            CameraEx.ParametersModifier modifier = source.createParametersModifier(parameters);
+            return formatIso(modifier.getISOSensitivity());
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String formatIso(int iso) {
+        return iso > 0 && iso < 100000 ? String.valueOf(iso) : "AUTO";
+    }
+
+    private static String formatExposureCompensation(Camera.Parameters parameters) {
+        if (parameters == null) return "--";
+        try {
+            float step = parameters.getExposureCompensationStep();
+            if (step <= 0.0f) return "--";
+            float ev = parameters.getExposureCompensation() * step;
+            return Math.abs(ev) < 0.05f ? "±0.0" : String.format(Locale.US, "%+.1f", ev);
+        } catch (Throwable ignored) {
+            return "--";
+        }
+    }
+
+    private void updateExposureInfo() {
+        if (normalCamera == null || cameraEx == null) return;
+
+        Camera.Parameters parameters;
+        try {
+            parameters = normalCamera.getParameters();
+        } catch (Throwable ignored) {
+            return;
+        }
+
+        CameraEx.ParametersModifier modifier;
+        try {
+            modifier = cameraEx.createParametersModifier(parameters);
+        } catch (Throwable ignored) {
+            return;
+        }
+
+        try {
+            Pair<Integer, Integer> speed = modifier.getShutterSpeed();
+            if (shutterValueView != null) shutterValueView.setText(formatShutterSpeed(speed));
+        } catch (Throwable ignored) {}
+
+        try {
+            int aperture = modifier.getAperture();
+            if (apertureValueView != null) apertureValueView.setText(formatAperture(aperture));
+        } catch (Throwable ignored) {}
+
+        try {
+            int iso = modifier.getISOSensitivity();
+            if (isoValueView != null) isoValueView.setText(formatIso(iso));
+        } catch (Throwable ignored) {}
+
+        if (exposureValueView != null) {
+            exposureValueView.setText(formatExposureCompensation(parameters));
+        }
+    }
+
+    private static String formatShutterSpeed(Pair<Integer, Integer> speed) {
+        if (speed == null || speed.first == null || speed.second == null) return "--";
+        int numerator = speed.first.intValue();
+        int denominator = speed.second.intValue();
+        if (numerator <= 0 || denominator <= 0) return "--";
+        if (denominator == 1) return numerator + "\"";
+        if (numerator == 1) return "1/" + denominator;
+        return numerator + "/" + denominator;
+    }
+
+    private static String formatAperture(int aperture) {
+        if (aperture <= 0) return "--";
+        if (aperture % 100 == 0) return "f/" + (aperture / 100);
+        return String.format(Locale.US, "f/%.1f", aperture / 100.0);
     }
 
     private boolean isKey(KeyEvent event, int scalarCode, int androidCode) {
@@ -2380,19 +3312,20 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private void updateEyeMagnification(Point eye) {
-        if ((halfPressMagnificationEnabled && !halfShutterHeld) || cameraEx == null
+        if ((halfPressMagnificationEnabled
+                && (!halfShutterHeld || !halfPressMagnificationInitialReady)) || cameraEx == null
                 || !previewStarted || capturing || shutterSequenceActive || cameraMenuOpen
-                || eye == null || magnificationRequestPending) return;
+                || eye == null) return;
 
-        int alphaPercent = sensitivity == EyeFocusSettings.SENS_LOW ? 22
-                : (sensitivity == EyeFocusSettings.SENS_HIGH ? 68 : 43);
-        if (smoothedMagnificationEye == null) {
-            smoothedMagnificationEye = copyPoint(eye);
-        } else {
-            smoothedMagnificationEye.x += Math.round((eye.x - smoothedMagnificationEye.x)
-                    * (alphaPercent / 100.0f));
-            smoothedMagnificationEye.y += Math.round((eye.y - smoothedMagnificationEye.y)
-                    * (alphaPercent / 100.0f));
+        // EyePointFilter already applies sensitivity-adaptive smoothing and prediction.
+        // Do not add a second fixed-alpha filter here; it would reintroduce tracking lag.
+        smoothedMagnificationEye = copyPoint(eye);
+
+        if (magnificationRequestPending) {
+            pendingMagnificationTarget = copyPoint(smoothedMagnificationEye);
+            pendingMagnificationTargetAt = SystemClock.uptimeMillis();
+            if (AppLog.isLoggingEnabled()) PerformanceMonitor.recordMagnificationCoalesced();
+            return;
         }
 
         long now = SystemClock.uptimeMillis();
@@ -2416,7 +3349,38 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 smoothedMagnificationEye.y);
     }
 
-    private static final long MAGNIFICATION_CALLBACK_TIMEOUT_MS = 1000L;
+    /**
+     * Re-issue only the newest target after Sony acknowledges the in-flight
+     * request. Intermediate FaceInfo positions are deliberately discarded.
+     */
+    private void flushPendingMagnificationTarget() {
+        Point target = pendingMagnificationTarget;
+        long targetAt = pendingMagnificationTargetAt;
+        pendingMagnificationTarget = null;
+        pendingMagnificationTargetAt = 0L;
+        long now = SystemClock.uptimeMillis();
+        if (target != null && (targetAt <= 0L || now - targetAt > 350L)) {
+            // Never chase a target that became stale while Sony was processing a command.
+            target = copyPoint(freshMagnificationTarget(now));
+        }
+        if (target == null || !magnified || cameraEx == null || !previewStarted
+                || capturing || shutterSequenceActive || cameraMenuOpen
+                || (halfPressMagnificationEnabled
+                && (!halfShutterHeld || !halfPressMagnificationInitialReady))
+                || selectedMagnificationLevel < 0) return;
+
+        int deadband = sensitivity == EyeFocusSettings.SENS_LOW ? 34
+                : (sensitivity == EyeFocusSettings.SENS_HIGH ? 9 : 18);
+        if (Math.abs(target.x - magnifierX) < deadband
+                && Math.abs(target.y - magnifierY) < deadband) return;
+
+        smoothedMagnificationEye = copyPoint(target);
+        setMagnificationAtLevel(selectedMagnificationLevel, target.x, target.y);
+    }
+
+    // AUTO retains the original watchdog; HALF-PRESS ONLY gets a faster recovery experiment.
+    private static final long AUTO_MAGNIFICATION_CALLBACK_TIMEOUT_MS = 1000L;
+    private static final long HALF_PRESS_ONLY_MAGNIFICATION_CALLBACK_TIMEOUT_MS = 300L;
     private static final long MAGNIFICATION_RETRY_DELAY_MS = 120L;
     private static final int MAX_MAGNIFICATION_TIMEOUT_RETRIES = 1;
 
@@ -2431,6 +3395,13 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     private void scheduleMagnificationRequestTimeout() {
         cancelMagnificationRequestTimeout();
         final int requestId = magnificationRequestSequence;
+        final int commandId = magnificationCommandSequence;
+        final long requestStartedAt = magnificationRequestStartedAt;
+        final boolean halfPressOnlyRequest = halfPressMagnificationEnabled;
+        final long callbackTimeoutMs = halfPressOnlyRequest
+                ? HALF_PRESS_ONLY_MAGNIFICATION_CALLBACK_TIMEOUT_MS
+                : AUTO_MAGNIFICATION_CALLBACK_TIMEOUT_MS;
+        final String magnificationMode = halfPressOnlyRequest ? "HALF_PRESS_ONLY" : "AUTO";
         magnificationRequestTimeout = new Runnable() {
             public void run() {
                 if (requestId != magnificationRequestSequence
@@ -2447,7 +3418,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                         && (!halfPressMagnificationEnabled || halfShutterHeld)
                         && !capturing && !shutterSequenceActive && !cameraMenuOpen;
                 final boolean retryScheduled = retryTriggerActive
-                        && currentMagnificationTarget(SystemClock.uptimeMillis()) != null
+                        && freshMagnificationTarget(SystemClock.uptimeMillis()) != null
                         && magnificationTimeoutRetries < MAX_MAGNIFICATION_TIMEOUT_RETRIES;
                 if (retryScheduled) {
                     magnificationTimeoutRetries++;
@@ -2459,7 +3430,14 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                                     || !resumed || !previewStarted
                                     || (halfPressMagnificationEnabled && !halfShutterHeld)
                                     || capturing || shutterSequenceActive || cameraMenuOpen) return;
-                            Point retryTarget = currentMagnificationTarget(SystemClock.uptimeMillis());
+                            long retryNow = SystemClock.uptimeMillis();
+                            Point retryTarget = pendingMagnificationTarget != null
+                                    && pendingMagnificationTargetAt > 0L
+                                    && retryNow - pendingMagnificationTargetAt <= 350L
+                                    ? copyPoint(pendingMagnificationTarget)
+                                    : freshMagnificationTarget(retryNow);
+                            pendingMagnificationTarget = null;
+                            pendingMagnificationTargetAt = 0L;
                             if (retryTarget == null) return;
                             if (AppLog.isLoggingEnabled()) AppLog.writeEvent(LiveViewActivity.this,
                                     "Reasserting native eye magnification after missing callback (one bounded retry)");
@@ -2469,31 +3447,48 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 }
                 if (AppLog.isLoggingEnabled()) AppLog.writeWarning(LiveViewActivity.this,
                         "Native magnification callback timed out after "
-                        + MAGNIFICATION_CALLBACK_TIMEOUT_MS
-                        + "ms; pending state cleared; bounded retry=" + retryScheduled
+                        + callbackTimeoutMs
+                        + "ms; mode=" + magnificationMode
+                        + " retryDelayMs=" + MAGNIFICATION_RETRY_DELAY_MS
+                        + " commandId=" + commandId
+                        + " timeoutGeneration=" + requestId
+                        + " requestAgeMs=" + (requestStartedAt > 0L
+                            ? Math.max(0L, SystemClock.uptimeMillis() - requestStartedAt) : -1L)
+                        + " listenerRegistered=" + magnificationListenerRegistered
+                        + " pending state cleared; bounded retry=" + retryScheduled
                         + "; possible camera zoom retained until explicit stop");
                 // Do not stop on timeout: the camera may have applied the request
                 // but lost its callback. Reassert at most once while the trigger and
                 // a fresh eye coordinate are still available.
             }
         };
-        handler.postDelayed(magnificationRequestTimeout,
-                MAGNIFICATION_CALLBACK_TIMEOUT_MS);
+        handler.postDelayed(magnificationRequestTimeout, callbackTimeoutMs);
     }
 
     private void setMagnificationAtLevel(int level, int x, int y) {
         if (cameraEx == null || (halfPressMagnificationEnabled && !halfShutterHeld)
                 || capturing || shutterSequenceActive || cameraMenuOpen) return;
+        pendingMagnificationTarget = null;
+        pendingMagnificationTargetAt = 0L;
         int factor = ratioForLevel(level);
         int limit = Math.max(0, 1000 - (100000 / factor));
         int nextX = EyeFocusSettings.clamp(x, -limit, limit);
         int nextY = EyeFocusSettings.clamp(y, -limit, limit);
         try {
+            int commandId = ++magnificationCommandSequence;
             long requestStartedAt = SystemClock.uptimeMillis();
             magnificationRequestStartedAt = requestStartedAt;
+            magnificationRequestReturnedAt = 0L;
+            if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this,
+                    "MAG_REQUEST_BEGIN commandId=" + commandId
+                            + " level=" + level + " factor=" + factor
+                            + " center=(" + nextX + "," + nextY + ")"
+                            + " listenerRegistered=" + magnificationListenerRegistered
+                            + " thread=" + Thread.currentThread().getName());
             cameraEx.setPreviewMagnification(level, new Pair<Integer, Integer>(
                     Integer.valueOf(nextX), Integer.valueOf(nextY)));
             long requestReturnedAt = SystemClock.uptimeMillis();
+            magnificationRequestReturnedAt = requestReturnedAt;
             if (AppLog.isLoggingEnabled()) PerformanceMonitor.recordMagnificationRequest(requestReturnedAt);
             magnificationRequestPending = true;
             magnificationMayBeActive = true;
@@ -2508,10 +3503,14 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             if (AppLog.isLoggingEnabled()) AppLog.write(this, (halfPressMagnificationEnabled ? "Half-press" : "Automatic")
                     + " eye magnification request level=" + level
                     + " factor=" + factor + " center=(" + nextX + "," + nextY + ")"
-                    + " apiCallMs=" + (requestReturnedAt - requestStartedAt));
+                    + " commandId=" + commandId
+                    + " apiCallMs=" + (requestReturnedAt - requestStartedAt)
+                    + " requestReturnedAt=" + requestReturnedAt
+                    + " listenerRegistered=" + magnificationListenerRegistered);
         } catch (Throwable error) {
             magnificationRequestPending = false;
             magnificationRequestStartedAt = 0L;
+            magnificationRequestReturnedAt = 0L;
             if (AppLog.isLoggingEnabled()) AppLog.writeException(this, "Native eye magnification request failed", error);
             updateStatus("Eye magnification failed - see diagnostics");
         }
@@ -2524,18 +3523,33 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         magnificationRequestPending = false;
         magnificationTimeoutRetries = 0;
         magnificationRequestStartedAt = 0L;
+        magnificationRequestReturnedAt = 0L;
         magnificationFactor = 100;
         selectedMagnificationLevel = -1;
         magnifierX = 0;
         magnifierY = 0;
         magnifierLimit = 0;
         magnificationEye = null;
+        pendingMagnificationTarget = null;
+        pendingMagnificationTargetAt = 0L;
         lastMagnifierUpdateAt = 0L;
         smoothedMagnificationEye = null;
         updateEyeOverlay();
     }
 
+    private void cancelPendingHalfPressMagnificationStart(String reason) {
+        if (!halfPressMagnificationStartPending) return;
+        if (handler != null) handler.removeCallbacks(halfPressMagnificationStart);
+        halfPressMagnificationStartPending = false;
+        halfPressMagnificationInitialReady = false;
+        long heldMs = halfPressMagnificationPressedAt > 0L
+                ? Math.max(0L, SystemClock.uptimeMillis() - halfPressMagnificationPressedAt) : -1L;
+        if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this,
+                "S1_MAGNIFICATION_CANCELLED reason=" + reason + " heldMs=" + heldMs);
+    }
+
     private void stopHalfPressMagnification(String reason) {
+        cancelPendingHalfPressMagnificationStart("stop: " + reason);
         if (cameraEx != null && (magnified || magnificationMayBeActive
                 || magnificationRequestPending || halfShutterHeld)) {
             try {
@@ -2561,33 +3575,24 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
             if (AppLog.isLoggingEnabled()) AppLog.write(this, "Half-shutter press detected via " + source
                     + "; mode=" + (halfPressMagnificationEnabled ? "half-press-only" : "automatic"));
             long pressAt = SystemClock.uptimeMillis();
-            Point target = currentMagnificationTarget(pressAt);
-            if (halfPressMagnificationEnabled && target != null) {
-                updateEyeMagnification(target);
-                if (AppLog.isLoggingEnabled()) {
-                    if (currentEye != null) {
-                        AppLog.writeEvent(LiveViewActivity.this,
-                                "S1 zoom target=eye ageMs="
-                                        + Math.max(0L, pressAt - lastEyeSeenAt));
-                    } else {
-                        AppLog.writeEvent(LiveViewActivity.this,
-                                "S1 zoom target=face-centre ageMs="
-                                        + Math.max(0L, pressAt - lastTrackedFaceAt)
-                                        + " faceId=" + lastTrackedFaceId);
-                    }
-                }
-            } else if (halfPressMagnificationEnabled) {
-                if (AppLog.isLoggingEnabled()) {
-                    long faceAge = lastTrackedFaceAt > 0L
-                            ? Math.max(0L, pressAt - lastTrackedFaceAt) : -1L;
-                    AppLog.writeWarning(LiveViewActivity.this,
-                            "S1 held but no fresh eye/face-centre zoom target; faceAgeMs="
-                                    + faceAge + " faceId=" + lastTrackedFaceId);
-                }
-                updateStatus("Half-press held - waiting for face/eye detection");
+            halfPressMagnificationInitialReady = !halfPressMagnificationEnabled;
+            halfPressMagnificationPressedAt = pressAt;
+            if (halfPressMagnificationEnabled) {
+                handler.removeCallbacks(halfPressMagnificationStart);
+                halfPressMagnificationStartPending = true;
+                handler.postDelayed(halfPressMagnificationStart,
+                        HALF_PRESS_MAGNIFICATION_START_DELAY_MS);
+                if (AppLog.isLoggingEnabled()) AppLog.writeEvent(LiveViewActivity.this,
+                        "S1_MAGNIFICATION_DEFERRED delayMs="
+                                + HALF_PRESS_MAGNIFICATION_START_DELAY_MS + " source=" + source);
             }
-        } else if (halfPressMagnificationEnabled) {
-            stopHalfPressMagnification("Half-shutter released - full-frame preview");
+        } else {
+            cancelPendingHalfPressMagnificationStart("S1 released");
+            halfPressMagnificationInitialReady = false;
+            halfPressMagnificationPressedAt = 0L;
+            if (halfPressMagnificationEnabled) {
+                stopHalfPressMagnification("Half-shutter released - full-frame preview");
+            }
         }
     }
 
@@ -2687,10 +3692,13 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
         exitConfirmationShowing = true;
         AppExit.confirmExit(this, new Runnable() {
             public void run() {
-                AppLog.stopSession(LiveViewActivity.this);
+                try {
+                    AppLog.stopSession(LiveViewActivity.this);
+                } catch (Throwable ignored) {
+                    // A diagnostic flush failure must not cancel an explicit exit request.
+                }
                 exitConfirmed = true;
-                AppExit.requestExitWhenMainResumes();
-                finish();
+                AppExit.exitApplication(LiveViewActivity.this);
             }
         }, new Runnable() {
             public void run() {
@@ -2760,6 +3768,11 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         if (event.getAction() == KeyEvent.ACTION_DOWN
+                && !isKey(event, ScalarInput.ISV_KEY_DELETE, -1)
+                && !isKey(event, ScalarInput.ISV_KEY_SK2, -1)) {
+            AppExit.resetDeleteSequence();
+        }
+        if (event.getAction() == KeyEvent.ACTION_DOWN
                 && isKey(event, ScalarInput.ISV_KEY_S2, KeyEvent.KEYCODE_CAMERA)) {
             noteAndroidFullShutterEvent("Android key-down");
             if (nativeDirectShutterEnabled) {
@@ -2812,13 +3825,13 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 if (cameraMenuOpen) {
                     stopHalfPressMagnification("Camera menu opened");
                     if (eyeOverlay != null) eyeOverlay.setVisibility(View.INVISIBLE);
-                    if (statusView != null) statusView.setVisibility(View.INVISIBLE);
+                    if (exposureBar != null) exposureBar.setVisibility(View.INVISIBLE);
                     if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this, "Camera MENU opened; directional and camera keys pass through");
                 } else {
                     if (eyeOverlay != null) eyeOverlay.setVisibility(View.VISIBLE);
-                    if (statusView != null) statusView.setVisibility(View.VISIBLE);
+                    if (exposureBar != null) exposureBar.setVisibility(View.VISIBLE);
                     updateEyeOverlay();
-                    updateStatus(lastStatusMessage);
+                    updateExposureInfo();
                     if (AppLog.isLoggingEnabled()) AppLog.writeEvent(this, "Camera MENU closed; EyeFocus controls resumed");
                 }
             }
@@ -2881,6 +3894,13 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 } else if (AppExit.registerDeletePress()) {
                     confirmExitFromLiveView();
                 } else {
+                    if (AppLog.isLoggingEnabled()) {
+                        AppLog.writeEvent(this,
+                                "Single short DELETE press in Live View; returning to application settings. A second press within one second still confirms exit.");
+                    }
+                    // Return to the application settings immediately. The first
+                    // press timestamp is process-wide, so a quick second DELETE
+                    // is still recognized by MainActivity after it resumes.
                     finish();
                 }
             }
