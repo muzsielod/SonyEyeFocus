@@ -68,7 +68,7 @@ The integrated implementation descends from the known-good recovery source. It d
 
 A short DELETE press in Live View returns to the application settings. The process-wide double-press timestamp is retained across the Live View-to-settings activity transition, so a second press within one second still opens the exit confirmation. Confirmed exit closes the task on Android API 16+ and retains a parent-activity fallback for older runtimes.
 
-Physical-camera feedback on 0.9.54 reported a substantially faster response after deferring the first HALF-PRESS ONLY magnification request by 120 ms. The separate native callback reliability issue is still under test; the 0.9.55 300 ms HALF-PRESS ONLY watchdog is an experiment, not a confirmed firmware fix.
+Physical-camera testing of 0.9.55 on the original ILCE-7 with firmware 3.20 was reported on 2026-12-31: the zoom now responds almost instantly and no longer fails. Treat the HALF-PRESS ONLY zoom reliability issue as solved for this tested camera/runtime configuration. Preserve the 120 ms initial delay, 300 ms HALF-PRESS ONLY watchdog, one 120 ms retry, and 1,000 ms AUTO watchdog as the validated baseline. Do not tune these timings without a reproducible regression or new diagnostic evidence. A missing CameraEx callback may still occur internally even when the camera has applied the requested zoom.
 
 
 ## 0.9.53 overlay and native magnification diagnostics
@@ -87,4 +87,4 @@ The prior log did not contain raw `PreviewMagnificationListener.onChanged()` ent
 - HALF-PRESS ONLY mode waits 120 ms after S1 down before issuing the first native magnification request. FaceInfo-driven updates are held during this interval, and S1 release cancels the pending start. AUTO is unchanged by this delay.
 - In 0.9.55, the native callback watchdog is 300 ms for HALF-PRESS ONLY and remains 1,000 ms for AUTO. The existing single retry still waits 120 ms after a timeout and requires the trigger to remain active plus a fresh target.
 - Timeout log records now include the active mode and retry delay. The shorter timeout does not call `stopPreviewMagnification()`; Sony may have applied the original request even when its state callback was not delivered.
-- Further original-A7 testing is required to determine whether the shorter watchdog improves recovery without causing unnecessary duplicate native commands.
+- Physical original-A7 testing on 2026-12-31 confirmed the user-visible result: zoom is now almost instantaneous and no longer fails. Keep the timings unchanged unless a reproducible regression or diagnostic evidence warrants another investigation.
