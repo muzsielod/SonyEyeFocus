@@ -3,7 +3,7 @@
 Build identity:
 - Version name: `0.9.55-half-press-callback-recovery`
 - Version code: `66`
-- Target integration: `main` (developed on `ui/exposure-strip` from the known-good tracking recovery lineage)
+- Integrated into: `main` on 2026-12-31 (merge commit `065dd049b36ad8098e03d6a7172d6993104828c9`); developed on `ui/exposure-strip` from the known-good tracking recovery lineage
 
 ## UI change
 

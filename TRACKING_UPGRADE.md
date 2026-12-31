@@ -1,6 +1,6 @@
 # Sony EyeFocus tracking upgrade
 
-This document records the tracking and magnification implementation prepared for integration into `main`, including camera-dependent behaviour that remains under physical validation. It separates implemented functionality from deferred work and unverified assumptions.
+This document records the tracking and magnification implementation integrated into `main`, including camera-dependent behaviour that remains under physical validation. It separates implemented functionality from deferred work and unverified assumptions.
 
 ## Implemented tracking and magnification changes
 
