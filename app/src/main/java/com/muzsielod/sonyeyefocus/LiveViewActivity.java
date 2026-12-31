@@ -880,7 +880,7 @@ public final class LiveViewActivity extends Activity implements SurfaceHolder.Ca
                 }
             });
             if (!queued && AppLog.isLoggingEnabled()) {
-                AppLog.writeWarning(this, "MAG_CALLBACK_DISPATCH_FAILED handler rejected callback; commandId="
+                AppLog.writeWarning(LiveViewActivity.this, "MAG_CALLBACK_DISPATCH_FAILED handler rejected callback; commandId="
                         + commandIdAtArrival + " enabled=" + enabled);
             }
         }
