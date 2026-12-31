@@ -1,6 +1,6 @@
 # Sony EyeFocus tracking upgrade
 
-This document records the tracking and magnification implementation integrated into `main`, including camera-dependent behaviour that remains under physical validation. It separates implemented functionality from deferred work and unverified assumptions.
+This document records the tracking and magnification implementation prepared for integration into `main`, including camera-dependent behaviour that remains under physical validation. It separates implemented functionality from deferred work and unverified assumptions.
 
 ## Implemented tracking and magnification changes
 
@@ -76,15 +76,16 @@ Consider a larger tracking/rendering refactor only after the above measurements 
 
 ## 0.9.53 diagnostic instrumentation
 
-## 0.9.54–0.9.55 half-press magnification timing
-
-- Version 0.9.54 defers the first native magnification request in HALF-PRESS ONLY mode by 120 ms after S1 is detected. Both direct S1 handling and FaceInfo-driven eye/face updates are gated during the delay, so no request can bypass it. Releasing S1 before the timer fires cancels the pending start. AUTO mode is unchanged.
-- The 0.9.54 physical A7 log reported actual S1 start times of 123–173 ms (median 130 ms) after key-down. Among 34 starts, 20 initial requests received a callback, four timed out at the previous 1,000 ms threshold and recovered after one retry, and ten were released before a callback or timeout was recorded.
-- Version 0.9.55 shortens the callback watchdog to 300 ms only in HALF-PRESS ONLY mode. AUTO retains 1,000 ms. The existing single retry remains 120 ms after timeout and is issued only while the trigger is active and a fresh eye/face-centre target exists.
-- This is a timing experiment, not evidence that CameraEx has stopped losing callbacks. A callback can be absent even when the camera applied the requested zoom. Validate repeated S1 holds and releases on the original ILCE-7, and inspect `MAG_CALLBACK_ARRIVAL`, timeout mode/threshold, retry and release ordering before changing either threshold again.
 
 - `TRACK_SAMPLE` reports actual overlay View dimensions, separate from the Android camera-preview source dimensions.
 - Per-eye diagnostics include prediction-only velocity, prediction horizon, whether display prediction changed the stable point, whether the 150-unit offset cap was reached, and whether the padded-envelope fallback rejected the predicted point.
 - `OVERLAY_DRAW` records actual `onDraw()` start/end uptime, callback-delivery-to-draw latency, nanosecond-measured draw duration in microseconds, and overlay dimensions once per newly delivered FaceInfo sample. The performance summary also reports average/maximum draw duration.
 - `MAG_CALLBACK_ARRIVAL`, `MAG_CALLBACK_DISPATCH`, and `MAG_INFO_UPDATED` separate CameraEx listener entry from main-handler processing, and correlate both with a monotonically increasing native-command ID, timeout generation, callback thread and request age.
 - The 0.9.53 trace made it possible to separate CameraEx listener arrival from main-handler dispatch. The 0.9.54 A7 session subsequently measured 20 initial callbacks at 36–75 ms, four initial 1,000 ms watchdog expirations whose single retries all received callbacks, and ten requests released before a callback or timeout was recorded. This provided a basis for a shorter HALF-PRESS ONLY watchdog, but did not prove that every missing callback means the native zoom was not applied.
+
+## 0.9.54–0.9.55 half-press magnification timing
+
+- Version 0.9.54 defers the first native magnification request in HALF-PRESS ONLY mode by 120 ms after S1 is detected. Both direct S1 handling and FaceInfo-driven eye/face updates are gated during the delay, so no request can bypass it. Releasing S1 before the timer fires cancels the pending start. AUTO mode is unchanged.
+- The 0.9.54 physical A7 log reported actual S1 start times of 123–173 ms (median 130 ms) after key-down. Among 34 starts, 20 initial requests received a callback, four timed out at the previous 1,000 ms threshold and recovered after one retry, and ten were released before a callback or timeout was recorded.
+- Version 0.9.55 shortens the callback watchdog to 300 ms only in HALF-PRESS ONLY mode. AUTO retains 1,000 ms. The existing single retry remains 120 ms after timeout and is issued only while the trigger is active and a fresh eye/face-centre target exists.
+- This is a timing experiment, not evidence that CameraEx has stopped losing callbacks. A callback can be absent even when the camera applied the requested zoom. Validate repeated S1 holds and releases on the original ILCE-7, and inspect `MAG_CALLBACK_ARRIVAL`, timeout mode/threshold, retry and release ordering before changing either threshold again.

@@ -3,7 +3,7 @@
 Build identity:
 - Version name: `0.9.55-half-press-callback-recovery`
 - Version code: `66`
-- Integration target: `main` (the implementation was developed on `ui/exposure-strip` from the known-good tracking recovery lineage)
+- Target integration: `main` (developed on `ui/exposure-strip` from the known-good tracking recovery lineage)
 
 ## UI change
 
@@ -73,12 +73,6 @@ Physical-camera feedback on 0.9.54 reported a substantially faster response afte
 
 ## 0.9.53 overlay and native magnification diagnostics
 
-## 0.9.54–0.9.55 half-press magnification timing
-
-- HALF-PRESS ONLY mode waits 120 ms after S1 down before issuing the first native magnification request. FaceInfo-driven updates are held during this interval, and S1 release cancels the pending start. AUTO is unchanged by this delay.
-- In 0.9.55, the native callback watchdog is 300 ms for HALF-PRESS ONLY and remains 1,000 ms for AUTO. The existing single retry still waits 120 ms after a timeout and requires the trigger to remain active plus a fresh target.
-- Timeout log records now include the active mode and retry delay. The shorter timeout does not call `stopPreviewMagnification()`; Sony may have applied the original request even when its state callback was not delivered.
-- Further original-A7 testing is required to determine whether the shorter watchdog improves recovery without causing unnecessary duplicate native commands.
 
 Opt-in `TRACK_SAMPLE` records now report the actual `EyeFocusOverlay` View width and height independently of the Android camera preview dimensions. Each eye also reports its prediction-only velocity, prediction horizon, whether a non-zero lead was applied, whether the 150-unit face-relative offset cap was reached, and whether the padded-envelope fallback returned the stable point.
 
@@ -87,3 +81,10 @@ The overlay emits one `OVERLAY_DRAW` entry for the first `onDraw()` associated w
 Native preview magnification tracing now distinguishes listener callback arrival from main-handler dispatch. `MAG_CALLBACK_ARRIVAL` and `MAG_CALLBACK_DISPATCH` include command/timeout identifiers, request state, callback thread, callback-to-handler delay, and request age. `MAG_INFO_UPDATED` logs the secondary info callback separately. Request begin/return and watchdog timeout records include the same command identity.
 
 The prior log did not contain raw `PreviewMagnificationListener.onChanged()` entry timestamps, so it could not distinguish a callback that was never delivered from a callback queued behind the main thread. The new trace is intended to identify that difference. No native timeout, retry, tracking, magnification target, or camera-control behavior was changed in this diagnostic build.
+
+## 0.9.54–0.9.55 half-press magnification timing
+
+- HALF-PRESS ONLY mode waits 120 ms after S1 down before issuing the first native magnification request. FaceInfo-driven updates are held during this interval, and S1 release cancels the pending start. AUTO is unchanged by this delay.
+- In 0.9.55, the native callback watchdog is 300 ms for HALF-PRESS ONLY and remains 1,000 ms for AUTO. The existing single retry still waits 120 ms after a timeout and requires the trigger to remain active plus a fresh target.
+- Timeout log records now include the active mode and retry delay. The shorter timeout does not call `stopPreviewMagnification()`; Sony may have applied the original request even when its state callback was not delivered.
+- Further original-A7 testing is required to determine whether the shorter watchdog improves recovery without causing unnecessary duplicate native commands.
